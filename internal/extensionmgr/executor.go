@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/indaco/sley/internal/core"
@@ -102,17 +104,27 @@ func (e *ScriptExecutor) Execute(ctx context.Context, scriptPath string, input *
 	execCtx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
 
-	// Prepare command with working directory set to the script's directory
-	cmd := exec.CommandContext(execCtx, absPath)
-	cmd.Dir = filepath.Dir(absPath)
-	cmd.Stdin = bytes.NewReader(inputJSON)
-
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	run := func() error {
+		stdout.Reset()
+		stderr.Reset()
+		// Working directory is the script's directory
+		cmd := exec.CommandContext(execCtx, absPath)
+		cmd.Dir = filepath.Dir(absPath)
+		cmd.Stdin = bytes.NewReader(inputJSON)
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		return cmd.Run()
+	}
 
-	// Execute the script
-	if err := cmd.Run(); err != nil {
+	// Retry on ETXTBSY: a concurrent fork elsewhere in the process can briefly
+	// hold an inherited write fd to a just-written script (golang/go#22315).
+	err = run()
+	for i := 0; i < 5 && errors.Is(err, syscall.ETXTBSY); i++ {
+		time.Sleep(time.Duration(i+1) * 10 * time.Millisecond)
+		err = run()
+	}
+	if err != nil {
 		// Check if it was a timeout
 		if execCtx.Err() == context.DeadlineExceeded {
 			return nil, fmt.Errorf("script execution timeout after %v: %s", e.Timeout, stderr.String())

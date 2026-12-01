@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -1079,5 +1080,34 @@ echo '{"success": true, "message": "Path cleaned"}'
 	}
 	if !output.Success {
 		t.Error("expected success=true for cleaned path")
+	}
+}
+
+// On Linux, exec of a file still open for writing fails with ETXTBSY. The
+// executor must retry until the writer closes it (golang/go#22315).
+func TestScriptExecutor_Execute_RetriesTextFileBusy(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ETXTBSY is Linux-specific")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "hook.sh")
+	f, err := os.OpenFile(scriptPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("#!/bin/sh\necho '{\"success\": true}'\n"); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the write fd open past the first exec attempt, then release it.
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		f.Close()
+	}()
+
+	out, err := NewScriptExecutor().Execute(context.Background(), scriptPath, &HookInput{Hook: "pre-bump"})
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want nil after retry", err)
+	}
+	if !out.Success {
+		t.Errorf("Success = false, want true")
 	}
 }
