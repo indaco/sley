@@ -117,11 +117,11 @@ func formatCommitEntry(c *GroupedCommit, remote *RemoteInfo) string {
 
 	// Add scope if present
 	if c.Scope != "" {
-		fmt.Fprintf(&sb, "**%s:** ", c.Scope)
+		fmt.Fprintf(&sb, "**%s:** ", escapeMarkdown(c.Scope))
 	}
 
 	// Add description
-	sb.WriteString(c.Description)
+	sb.WriteString(escapeMarkdown(c.Description))
 
 	// Add commit link (always) and PR link (if present)
 	if remote != nil {

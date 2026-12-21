@@ -89,18 +89,18 @@ func formatGitHubCommitEntry(c *GroupedCommit, remote *RemoteInfo, usernames map
 
 	// Add scope if present (bold)
 	if c.Scope != "" {
-		fmt.Fprintf(&sb, "**%s:** ", c.Scope)
+		fmt.Fprintf(&sb, "**%s:** ", escapeMarkdown(c.Scope))
 	}
 
 	// Add description
-	sb.WriteString(c.Description)
+	sb.WriteString(escapeMarkdown(c.Description))
 
 	// Attribute the author by username, else by name
 	username, _ := extractUsername(c.AuthorEmail, c.Author, usernames)
 	if username != "" {
 		fmt.Fprintf(&sb, " by @%s", username)
 	} else if name := strings.TrimSpace(c.Author); name != "" {
-		fmt.Fprintf(&sb, " by %s", name)
+		fmt.Fprintf(&sb, " by %s", escapeMarkdown(name))
 	}
 
 	// Add PR reference if present

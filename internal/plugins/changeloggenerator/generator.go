@@ -228,7 +228,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	tmpl := g.cachedContribTmpl
 
 	data := contributorTemplateData{
-		Name:     contrib.Name,
+		Name:     escapeMarkdown(contrib.Name),
 		Username: contrib.Username,
 		Email:    contrib.Email,
 		Host:     host,
@@ -299,7 +299,7 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	tmpl := g.cachedNewContribTmpl
 
 	data := newContributorTemplateData{
-		Name:       nc.Name,
+		Name:       escapeMarkdown(nc.Name),
 		Username:   nc.Username,
 		Email:      nc.Email,
 		Host:       host,
@@ -322,7 +322,8 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 func (g *Generator) getDefaultNewContributorFormat(remote *RemoteInfo) string {
 	if remote != nil {
 		// With remote info, we can link to users, PRs, and commits
-		baseURL := "https://{{.Host}}/" + remote.Owner + "/" + remote.Repo
+		// The PR and commit are on the remote. {{.Host}} is the host of the profile.
+		baseURL := "https://" + remote.Host + "/" + remote.Owner + "/" + remote.Repo
 		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
 	}
 	// Without remote info, simpler format
@@ -360,7 +361,7 @@ func (g *Generator) writeNewContributorFallback(sb *strings.Builder, nc *NewCont
 func contributorRef(name, username, host string) string {
 	switch {
 	case username == "":
-		return name
+		return escapeMarkdown(name)
 	case host == "":
 		return "@" + username
 	default:

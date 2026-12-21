@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/indaco/sley/internal/config"
@@ -283,18 +284,16 @@ type Contributor struct {
 
 // getContributors extracts unique contributors from commits.
 func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
-	seen := make(map[string]bool, len(commits))
+	seen := make(map[string]struct{}, len(commits))
 	contributors := make([]Contributor, 0, len(commits))
 
 	for _, c := range commits {
-		key := c.AuthorEmail
-		if seen[key] {
+		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
+		// With no username and no name there is nothing to print.
+		blank := username == "" && strings.TrimSpace(c.Author) == ""
+		if blank || markSeen(seen, identities(c.AuthorEmail, c.Author, username)) {
 			continue
 		}
-		seen[key] = true
-
-		// Extract username from email if it follows known patterns
-		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
 		contributors = append(contributors, Contributor{
 			Name:     c.Author,
 			Username: username,
@@ -318,17 +317,17 @@ func extractUsername(email, authorName string, usernames map[string]string) (use
 	// GitHub noreply format: 12345+username@users.noreply.github.com
 	// or: username@users.noreply.github.com
 	if matches := githubNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "github.com"
+		return noreplyUser(matches[1], "github.com")
 	}
 
 	// GitLab noreply format: username@noreply.gitlab.com
 	if matches := gitlabNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "gitlab.com"
+		return noreplyUser(matches[1], "gitlab.com")
 	}
 
 	// Codeberg noreply format: username@noreply.codeberg.org
 	if matches := codebergNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "codeberg.org"
+		return noreplyUser(matches[1], "codeberg.org")
 	}
 
 	// Guess from the author name. A name such as "Doe, Jane (ACME)" gives no
@@ -340,6 +339,15 @@ func extractUsername(email, authorName string, usernames map[string]string) (use
 	return "", ""
 }
 
+// noreplyUser rejects a noreply name that is not a handle, such as
+// "dependabot[bot]". The author name is not used then: it can be another account.
+func noreplyUser(name, host string) (username, userHost string) {
+	if !config.IsValidUsername(name) {
+		return "", ""
+	}
+	return name, host
+}
+
 // NewContributor represents a first-time contributor with their first contribution details.
 type NewContributor struct {
 	Contributor
@@ -347,13 +355,34 @@ type NewContributor struct {
 	PRNumber    string     // PR number if available (extracted from commit message)
 }
 
-// contributorKey identifies a contributor across releases. Authors without a
-// username are told apart by email.
-func contributorKey(email, username string) string {
-	if username != "" {
-		return username
+// identities returns the keys of one commit author. Two commits with one key in
+// common have the same author, because people change their email or their name.
+// Without a username the name is a key: two people with one such name then count
+// as one, which is better than a "new contributor" on each new email.
+func identities(email, name, username string) []string {
+	var ids []string
+	if email != "" {
+		ids = append(ids, strings.ToLower(email))
 	}
-	return strings.ToLower(email)
+	if username != "" {
+		ids = append(ids, strings.ToLower(username))
+	} else if name = strings.TrimSpace(name); name != "" {
+		// A username cannot contain ":".
+		ids = append(ids, "name:"+strings.ToLower(name))
+	}
+	return ids
+}
+
+// markSeen adds ids to seen and reports whether one of them was there before.
+func markSeen(seen map[string]struct{}, ids []string) bool {
+	found := false
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			found = true
+		}
+		seen[id] = struct{}{}
+	}
+	return found
 }
 
 // getHistoricalContributors returns the keys of all contributors before a given ref.
@@ -391,7 +420,7 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 		}
 		email, authorName := parts[0], parts[1]
 		username, _ := extractUsername(email, authorName, g.Usernames)
-		keys[contributorKey(email, username)] = struct{}{}
+		markSeen(keys, identities(email, authorName, username))
 	}
 
 	return keys, nil
@@ -418,21 +447,24 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 	}
 
 	// Track which contributors we've already processed in this release
-	seenInRelease := make(map[string]bool, len(commits))
+	seenInRelease := make(map[string]struct{}, len(commits))
 	var newContributors []NewContributor
 
 	for _, commit := range commits {
 		username, host := extractUsername(commit.AuthorEmail, commit.Author, g.Usernames)
-		key := contributorKey(commit.AuthorEmail, username)
+		ids := identities(commit.AuthorEmail, commit.Author, username)
 		// With no username and no name there is nothing to print.
 		blank := username == "" && strings.TrimSpace(commit.Author) == ""
-		if blank || seenInRelease[key] {
+		if blank || markSeen(seenInRelease, ids) {
 			continue
 		}
-		seenInRelease[key] = true
 
 		// Check if this is a new contributor (not in historical set)
-		if _, existed := historical[key]; !existed {
+		existed := slices.ContainsFunc(ids, func(id string) bool {
+			_, ok := historical[id]
+			return ok
+		})
+		if !existed {
 			// Extract PR number from commit subject
 			prNumber := ""
 			if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {
