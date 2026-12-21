@@ -62,7 +62,6 @@ If you prefer not to use Devbox, ensure you have the following tools installed:
 
 Optional tools:
 
-- [goreportcard-cli](https://github.com/gojp/goreportcard): For local code quality reports (requires manual installation via git clone + make)
 - [prek](https://github.com/j178/prek): For Git hooks management
 
 ## Setting Up Git Hooks
@@ -115,8 +114,7 @@ just help
 | `just test-integration` | Run end-to-end tests against the built binary |
 | `just lint`             | Run golangci-lint                             |
 | `just modernize`        | Run go-modernize with auto-fix                |
-| `just check`            | Run modernize, lint, and reportcard           |
-| `just reportcard`       | Run goreportcard-cli                          |
+| `just check`            | Run modernize and lint                        |
 | `just security-scan`    | Run govulncheck                               |
 
 ## Code Style Guidelines
@@ -146,7 +144,7 @@ Ensure your code passes all checks:
 just check
 ```
 
-This runs modernize, linting, and reportcard checks.
+This runs modernize and linting checks.
 
 ## Commit Message Format
 
