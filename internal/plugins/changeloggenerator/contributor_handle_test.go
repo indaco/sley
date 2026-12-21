@@ -267,3 +267,98 @@ func TestUsernamesConfig_Wiring(t *testing.T) {
 		}
 	})
 }
+
+func TestNewContributorLinks_UseRemoteHost(t *testing.T) {
+	remote := &RemoteInfo{Host: "github.example.com", Owner: "acme", Repo: "app"}
+	octo := Contributor{Name: "Octo", Username: "octo", Host: "github.com"}
+	g := newContributorGenerator(t, &ContributorsConfig{})
+
+	for _, tt := range []struct {
+		name string
+		nc   NewContributor
+		want string
+	}{
+		{"PR", NewContributor{Contributor: octo, PRNumber: "7"}, "(https://github.example.com/acme/app/pull/7)"},
+		{"commit", NewContributor{Contributor: octo, FirstCommit: CommitInfo{ShortHash: "abc"}}, "(https://github.example.com/acme/app/commit/abc)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sb strings.Builder
+			g.writeNewContributorEntry(&sb, &tt.nc, remote)
+			got := sb.String()
+			if !strings.Contains(got, tt.want) || !strings.Contains(got, "(https://github.com/octo)") {
+				t.Errorf("got %q, want profile on github.com and %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestExtractUsername_BotNoreply(t *testing.T) {
+	for _, email := range []string{
+		"49699333+dependabot[bot]@users.noreply.github.com",
+		"renovate[bot]@noreply.gitlab.com",
+		"x[bot]@noreply.codeberg.org",
+	} {
+		// The author name is a valid handle of some other account: do not guess.
+		if user, host := extractUsername(email, "Renovate", nil); user != "" || host != "" {
+			t.Errorf("extractUsername(%q) = %q, %q, want empty", email, user, host)
+		}
+	}
+}
+
+func TestGetContributors_OneEntryPerIdentity(t *testing.T) {
+	g := NewGitOps()
+	g.Usernames = map[string]string{"work@example.com": "JDoe", "home@example.com": "jdoe"}
+
+	got := g.getContributors([]CommitInfo{
+		{Author: "J Work", AuthorEmail: "work@example.com"},
+		{Author: "J Home", AuthorEmail: "home@example.com"},
+		{Author: noHandleName, AuthorEmail: "a@example.com"},
+		{Author: noHandleName, AuthorEmail: "b@example.com"},
+		{Author: "Roe, John", AuthorEmail: "c@example.com"},
+		{Author: "  ", AuthorEmail: "blank@example.com"},
+	})
+
+	var names []string
+	for _, c := range got {
+		names = append(names, c.Name)
+	}
+	if want := []string{"J Work", noHandleName, "Roe, John"}; !slices.Equal(names, want) {
+		t.Errorf("got %v, want %v", names, want)
+	}
+}
+
+func TestGetNewContributors_SamePerson(t *testing.T) {
+	commit := func(name, email string) CommitInfo { return CommitInfo{Author: name, AuthorEmail: email} }
+
+	tests := []struct {
+		name    string
+		history string
+		commits []CommitInfo
+		want    int
+	}{
+		{"new email, same name", "old@example.com" + s + noHandleName, []CommitInfo{commit(noHandleName, "new@example.com")}, 0},
+		{"same email, name is now a handle", "a@example.com" + s + noHandleName, []CommitInfo{commit("jdoe", "a@example.com")}, 0},
+		{"same email, name is no longer a handle", "a@example.com" + s + "jdoe", []CommitInfo{commit(noHandleName, "a@example.com")}, 0},
+		{"username differs in case", "1+JDoe@users.noreply.github.com" + s + "J", []CommitInfo{commit("jdoe", "a@example.com")}, 0},
+		{"two emails in one release", "", []CommitInfo{commit(noHandleName, "a@example.com"), commit(noHandleName, "b@example.com")}, 1},
+		{"a name is not a username", "a@example.com" + s + "name:roe,john", []CommitInfo{commit("Roe, John", "b@example.com")}, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGitOps()
+			g.ExecCommandFn = fakeExecCommand
+			const key = "git log --format=%ae\x1f%an v1.0.0"
+			fakeGitCommands[key] = tt.history
+			t.Cleanup(func() { delete(fakeGitCommands, key) })
+
+			got, err := g.getNewContributors(tt.commits, "v1.0.0")
+			if err != nil {
+				t.Fatalf("getNewContributors: %v", err)
+			}
+			if len(got) != tt.want {
+				t.Errorf("got %+v, want %d entries", got, tt.want)
+			}
+		})
+	}
+}
