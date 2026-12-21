@@ -14,9 +14,6 @@
   <a href="https://codecov.io/gh/indaco/sley" target="_blank">
     <img src="https://codecov.io/gh/indaco/sley/branch/main/graph/badge.svg" alt="Code coverage" />
   </a>
-  <a href="https://goreportcard.com/report/github.com/indaco/sley" target="_blank">
-    <img src="https://goreportcard.com/badge/github.com/indaco/sley" alt="Go Report Card" />
-  </a>
   <a href="https://github.com/indaco/sley/actions/workflows/security.yml" target="_blank">
     <img src="https://github.com/indaco/sley/actions/workflows/security.yml/badge.svg" alt="Security Scan" />
   </a>
