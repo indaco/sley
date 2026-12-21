@@ -209,22 +209,27 @@ func TestCustomFormat_QuotedName(t *testing.T) {
 		`{{.Name | printf "%+q"}}`,
 		"{{js .Name}}",
 		"{{js (print .Name)}}",
+		`{{printf "%q" (print .Name)}}`,
+		`{{.Name | print | printf "%q"}}`,
 	} {
 		t.Run(format, func(t *testing.T) {
-			g := newContributorGenerator(t, &ContributorsConfig{Format: format})
+			g := newContributorGenerator(t, &ContributorsConfig{Format: format, NewContributorsFormat: format})
+			person := Contributor{Name: "[x](http://evil.example)", Host: "github.com"}
 
-			var sb strings.Builder
-			g.writeContributorEntry(&sb, Contributor{Name: "[x](http://evil.example)", Host: "github.com"}, nil)
+			var entry, first strings.Builder
+			g.writeContributorEntry(&entry, person, nil)
+			g.writeNewContributorEntry(&first, &NewContributor{Contributor: person}, nil)
 
-			got := sb.String()
-			for i := range got {
-				n := i - len(strings.TrimRight(got[:i], `\`))
-				if got[i] == '[' && n%2 == 0 {
-					t.Errorf("live bracket at %d in %q", i, got)
+			for _, got := range []string{entry.String(), first.String()} {
+				for i := range got {
+					n := i - len(strings.TrimRight(got[:i], `\`))
+					if got[i] == '[' && n%2 == 0 {
+						t.Errorf("live bracket at %d in %q", i, got)
+					}
 				}
-			}
-			if !strings.Contains(got, "evil.example") {
-				t.Errorf("name is missing in %q", got)
+				if !strings.Contains(got, "evil.example") {
+					t.Errorf("name is missing in %q", got)
+				}
 			}
 		})
 	}

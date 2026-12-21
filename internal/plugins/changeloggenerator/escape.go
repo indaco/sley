@@ -87,8 +87,28 @@ func (s mdText) Format(f fmt.State, verb rune) {
 	fmt.Fprintf(f, fmt.FormatString(f, verb), escapeName(v))
 }
 
-// formatFuncs replaces "js", which adds backslashes too.
+// printed is a string that "print" already escaped. Only %q changes it, for the
+// same reason as in mdText.
+type printed string
+
+func (s printed) Format(f fmt.State, verb rune) {
+	v := string(s)
+	if verb == 'q' {
+		v, verb = escapeMarkdown(strconv.Quote(unescaper.Replace(v))), 's'
+	}
+	fmt.Fprintf(f, fmt.FormatString(f, verb), v)
+}
+
+// formatFuncs replaces the functions that can add a backslash before an escape.
 var formatFuncs = template.FuncMap{
+	"printf": func(format string, args ...any) string {
+		for i, a := range args {
+			if s, ok := a.(string); ok {
+				args[i] = printed(s)
+			}
+		}
+		return fmt.Sprintf(format, args...)
+	},
 	"js": func(args ...any) string {
 		return escapeMarkdown(template.JSEscaper(unescaper.Replace(fmt.Sprint(args...))))
 	},
