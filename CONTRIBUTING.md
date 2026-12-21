@@ -101,22 +101,23 @@ just help
 
 ### Available Recipes
 
-| Recipe               | Description                                 |
-| -------------------- | ------------------------------------------- |
-| `just help`          | Print help message                          |
-| `just all`           | Clean and build                             |
-| `just clean`         | Clean the build directory and Go cache      |
-| `just build`         | Build the binary with optimizations         |
-| `just install`       | Install the binary using Go install         |
-| `just test`          | Run all tests and print code coverage value |
-| `just test-coverage` | Run all tests and generate coverage report  |
-| `just test-force`    | Clean go tests cache and run all tests      |
-| `just test-race`     | Run all tests with race detector            |
-| `just lint`          | Run golangci-lint                           |
-| `just modernize`     | Run go-modernize with auto-fix              |
-| `just check`         | Run modernize, lint, and reportcard         |
-| `just reportcard`    | Run goreportcard-cli                        |
-| `just security-scan` | Run govulncheck                             |
+| Recipe                  | Description                                   |
+| ----------------------- | --------------------------------------------- |
+| `just help`             | Print help message                            |
+| `just all`              | Clean and build                               |
+| `just clean`            | Clean the build directory and Go cache        |
+| `just build`            | Build the binary with optimizations           |
+| `just install`          | Install the binary using Go install           |
+| `just test`             | Run all tests and print code coverage value   |
+| `just test-coverage`    | Run all tests and generate coverage report    |
+| `just test-force`       | Clean go tests cache and run all tests        |
+| `just test-race`        | Run all tests with race detector              |
+| `just test-integration` | Run end-to-end tests against the built binary |
+| `just lint`             | Run golangci-lint                             |
+| `just modernize`        | Run go-modernize with auto-fix                |
+| `just check`            | Run modernize, lint, and reportcard           |
+| `just reportcard`       | Run goreportcard-cli                          |
+| `just security-scan`    | Run govulncheck                               |
 
 ## Code Style Guidelines
 

@@ -103,6 +103,9 @@ jobs:
       - name: Run test
         run: just test
 
+      - name: Run integration tests
+        run: just test-integration
+
   test-race:
     name: test-race
     runs-on: ubuntu-latest

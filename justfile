@@ -122,6 +122,11 @@ test-race:
     @. {{ logger }} && log_info "Running tests with race detector"
     {{ go }} test -race $({{ go }} list ./... | grep -Ev 'internal/testutils')
 
+# Run the end-to-end tests against a freshly built binary
+test-integration:
+    @. {{ logger }} && log_info "Running integration tests"
+    {{ go }} test -count=1 -tags integration ./cmd/sley/
+
 # === Utilities ===
 
 # Update dependencies
