@@ -54,7 +54,7 @@ To set up a development environment for this repository, you can use [devbox](ht
 
 If you prefer not to use Devbox, ensure you have the following tools installed:
 
-- [Go](https://go.dev/dl/) (1.25 or later)
+- [Go](https://go.dev/dl/) (1.26 or later)
 - [just](https://github.com/casey/just): Command runner for project tasks
 - [golangci-lint](https://golangci-lint.run/): For linting Go code
 - [modernize](https://pkg.go.dev/golang.org/x/tools/gopls/internal/analysis/modernize): Run the modernizer analyzer to simplify code
@@ -101,22 +101,23 @@ just help
 
 ### Available Recipes
 
-| Recipe               | Description                                 |
-| -------------------- | ------------------------------------------- |
-| `just help`          | Print help message                          |
-| `just all`           | Clean and build                             |
-| `just clean`         | Clean the build directory and Go cache      |
-| `just build`         | Build the binary with optimizations         |
-| `just install`       | Install the binary using Go install         |
-| `just test`          | Run all tests and print code coverage value |
-| `just test-coverage` | Run all tests and generate coverage report  |
-| `just test-force`    | Clean go tests cache and run all tests      |
-| `just test-race`     | Run all tests with race detector            |
-| `just lint`          | Run golangci-lint                           |
-| `just modernize`     | Run go-modernize with auto-fix              |
-| `just check`         | Run modernize, lint, and reportcard         |
-| `just reportcard`    | Run goreportcard-cli                        |
-| `just security-scan` | Run govulncheck                             |
+| Recipe                  | Description                                   |
+| ----------------------- | --------------------------------------------- |
+| `just help`             | Print help message                            |
+| `just all`              | Clean and build                               |
+| `just clean`            | Clean the build directory and Go cache        |
+| `just build`            | Build the binary with optimizations           |
+| `just install`          | Install the binary using Go install           |
+| `just test`             | Run all tests and print code coverage value   |
+| `just test-coverage`    | Run all tests and generate coverage report    |
+| `just test-force`       | Clean go tests cache and run all tests        |
+| `just test-race`        | Run all tests with race detector              |
+| `just test-integration` | Run end-to-end tests against the built binary |
+| `just lint`             | Run golangci-lint                             |
+| `just modernize`        | Run go-modernize with auto-fix                |
+| `just check`            | Run modernize, lint, and reportcard           |
+| `just reportcard`       | Run goreportcard-cli                          |
+| `just security-scan`    | Run govulncheck                               |
 
 ## Code Style Guidelines
 
