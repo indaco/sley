@@ -13,7 +13,8 @@ func TestEscapeMarkdown(t *testing.T) {
 	}{
 		{"empty", "", ""},
 		{"plain", "Doe, Jane (ACME) *x* a_b", "Doe, Jane (ACME) *x* a_b"},
-		{"link", "a](http://evil.example)[b", `a\](http://evil.example)\[b`},
+		{"link", "a](u)[b", `a\](u)\[b`},
+		{"bracket joined to a URL", "a](http://evil.example)[b", `a\](http://evil.example)%5Bb`},
 		{"image", "![x](u)", `!\[x\](u)`},
 		{"HTML and autolink", "<a href=x> <http://e>", `\<a href=x> \<http://e>`},
 		{"backslash cannot cancel an escape", `\[x](u)`, `\\\[x\](u)`},
@@ -21,6 +22,15 @@ func TestEscapeMarkdown(t *testing.T) {
 		{"double backtick span", "``a`[b]`` [c]", "``a`[b]`` \\[c\\]"},
 		{"unclosed backtick", "` [x]", "\\` \\[x\\]"},
 		{"run lengths differ", "`` [x] `", "\\`\\` \\[x\\] \\`"},
+		{"carriage return cannot break a code span", "`\r<b>`", "` <b>`"},
+		{"line feed", "a\nb", "a b"},
+		{"tilde fence", "~~~ x", `\~~~ x`},
+		{"URL takes no backtick", "www.a.com/` [c](u) `", "www.a.com/%60 \\[c\\](u) \\`"},
+		{"brackets in a URL", `https://a.com/?f[]=1\ [x]`, `https://a.com/?f%5B%5D=1%5C \[x\]`},
+		{"upper case www", "WWW.a.com/`", "WWW.a.com/%60"},
+		{"HTML after a URL", "http://a.com/<b>", `http://a.com/%3Cb>`},
+		{"link tag after a URL", `http://a.com/<a href="u">x</a>`, `http://a.com/%3Ca href="u">x\</a>`},
+		{"URL in a code span", "`see http://a.com/?f[0]`", "`see http://a.com/?f[0]`"},
 		{"non-ASCII", "José [1]", `José \[1\]`},
 	}
 
@@ -34,8 +44,8 @@ func TestEscapeMarkdown(t *testing.T) {
 }
 
 func TestOutput_EscapesAuthorAndCommitText(t *testing.T) {
-	const hostile = "a](http://evil.example)[b"
-	const safe = `a\](http://evil.example)\[b`
+	const hostile = "a](http://evil.example) [b"
+	const safe = `a\](http://evil.example) \[b`
 	remote := &RemoteInfo{Host: "github.example.com", Owner: "acme", Repo: "app"}
 	c := &GroupedCommit{ParsedCommit: &ParsedCommit{
 		CommitInfo:  CommitInfo{Author: hostile, AuthorEmail: "x@example.com"},
@@ -107,5 +117,22 @@ func TestOutput_BacktickCannotJoinFields(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOutput_EscapesEmailAndPlainReference(t *testing.T) {
+	g := newContributorGenerator(t, &ContributorsConfig{Format: "{{.Email}}", NewContributorsFormat: "{{.Email}}"})
+	remote := &RemoteInfo{Host: "github.com", Owner: "acme", Repo: "app"}
+	person := Contributor{Name: "n", Email: "[x](u)@example.com"}
+	const want = `\[x\](u)@example.com`
+
+	var sb strings.Builder
+	g.writeContributorEntry(&sb, person, remote)
+	g.writeNewContributorEntry(&sb, &NewContributor{Contributor: person}, remote)
+	if got := strings.Count(sb.String(), want); got != 2 {
+		t.Errorf("got %q, want %q twice", sb.String(), want)
+	}
+	if got, want := contributorRef("[x]", "", ""), `\[x\]`; got != want {
+		t.Errorf("contributorRef: got %q, want %q", got, want)
 	}
 }

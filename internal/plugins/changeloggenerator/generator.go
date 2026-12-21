@@ -2,6 +2,7 @@ package changeloggenerator
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
@@ -230,7 +231,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	data := contributorTemplateData{
 		Name:     escapeMarkdown(contrib.Name),
 		Username: contrib.Username,
-		Email:    contrib.Email,
+		Email:    escapeMarkdown(contrib.Email),
 		Host:     host,
 	}
 
@@ -301,7 +302,7 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	data := newContributorTemplateData{
 		Name:       escapeMarkdown(nc.Name),
 		Username:   nc.Username,
-		Email:      nc.Email,
+		Email:      escapeMarkdown(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
@@ -322,8 +323,9 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 func (g *Generator) getDefaultNewContributorFormat(remote *RemoteInfo) string {
 	if remote != nil {
 		// With remote info, we can link to users, PRs, and commits
-		// The PR and commit are on the remote. {{.Host}} is the host of the profile.
-		baseURL := "https://" + remote.Host + "/" + remote.Owner + "/" + remote.Repo
+		// The PR and commit are on the remote. {{.Host}} is the host of the
+		// profile, the only one known for a remote with no host.
+		baseURL := "https://" + cmp.Or(remote.Host, "{{.Host}}") + "/" + remote.Owner + "/" + remote.Repo
 		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
 	}
 	// Without remote info, simpler format

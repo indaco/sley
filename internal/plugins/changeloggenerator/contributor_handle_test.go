@@ -362,3 +362,17 @@ func TestGetNewContributors_SamePerson(t *testing.T) {
 		})
 	}
 }
+
+// A repository with no host and no provider keeps the host of the contributor.
+func TestNewContributorLinks_NoRemoteHost(t *testing.T) {
+	g := newContributorGenerator(t, &ContributorsConfig{})
+	var sb strings.Builder
+	g.writeNewContributorEntry(&sb, &NewContributor{
+		Contributor: Contributor{Name: "J", Username: "jdoe", Host: "github.com"},
+		PRNumber:    "7",
+	}, &RemoteInfo{Owner: "acme", Repo: "app"})
+
+	if want := "(https://github.com/acme/app/pull/7)"; !strings.Contains(sb.String(), want) {
+		t.Errorf("got %q, want it to contain %q", sb.String(), want)
+	}
+}
