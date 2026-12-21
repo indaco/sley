@@ -25,9 +25,11 @@ var (
 	gitRemoteRe   = regexp.MustCompile(`git://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$`)
 
 	// Noreply email formats for username extraction
-	githubNoreplyRe   = regexp.MustCompile(`(?:\d+\+)?([^@]+)@users\.noreply\.github\.com`)
-	gitlabNoreplyRe   = regexp.MustCompile(`([^@]+)@noreply\.gitlab\.com`)
-	codebergNoreplyRe = regexp.MustCompile(`([^@]+)@noreply\.codeberg\.org`)
+	githubNoreplyRe = regexp.MustCompile(`(?:\d+\+)?([^@]+)@users\.noreply\.github\.com`)
+	gitlabNoreplyRe = regexp.MustCompile(`([^@]+)@noreply\.gitlab\.com`)
+	// GitLab puts the account ID before the username: 123-jdoe.
+	gitlabUsersNoreplyRe = regexp.MustCompile(`(?:\d+-)?([^@]+)@users\.noreply\.gitlab\.com`)
+	codebergNoreplyRe    = regexp.MustCompile(`([^@]+)@noreply\.codeberg\.org`)
 )
 
 // CommitInfo represents a git commit with metadata.
@@ -233,7 +235,39 @@ func (g *GitOps) getRemoteInfo() (*RemoteInfo, error) {
 	}
 
 	url := strings.TrimSpace(string(out))
-	return parseRemoteURL(url)
+	info, err := parseRemoteURL(url)
+	if err != nil || !sshRemoteRe.MatchString(url) || !sshAliasRe.MatchString(info.Host) {
+		return info, err
+	}
+	return buildRemoteInfo(g.resolveSSHAlias(info.Host), info.Owner, info.Repo), nil
+}
+
+// sshAliasRe matches a host with no dot, thus possibly a name from the SSH
+// config. It also keeps options and shell characters away from ssh.
+var sshAliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// resolveSSHAlias returns the host that ssh connects to for alias, or alias when
+// ssh cannot tell. A link with the alias in it does not work in a browser.
+func (g *GitOps) resolveSSHAlias(alias string) string {
+	out, err := g.ExecCommandFn("ssh", "-G", alias).Output()
+	if err != nil {
+		return alias
+	}
+	for line := range strings.Lines(string(out)) {
+		host, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname ")
+		if !ok {
+			continue
+		}
+		// These serve SSH on port 443 and have no web pages.
+		switch host {
+		case "ssh.github.com":
+			return "github.com"
+		case "altssh.gitlab.com":
+			return "gitlab.com"
+		}
+		return host
+	}
+	return alias
 }
 
 // parseRemoteURL extracts host, owner and repo from various git URL formats.
@@ -325,6 +359,10 @@ func extractUsername(email, authorName string, usernames map[string]string) (use
 
 	// GitLab noreply format: username@noreply.gitlab.com
 	if matches := gitlabNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
+		return noreplyUser(matches[1], "gitlab.com")
+	}
+
+	if matches := gitlabUsersNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
 		return noreplyUser(matches[1], "gitlab.com")
 	}
 
@@ -460,6 +498,20 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 // prNumberExtractRe extracts PR number from commit messages like "(#123)" or "Merge pull request #123".
 var prNumberExtractRe = regexp.MustCompile(`#(\d+)`)
 
+// markKnown adds to historical the keys of each release author who is in it.
+// It repeats until nothing changes, so that the commit order has no effect.
+func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames map[string]string) {
+	for size := -1; size != len(historical); {
+		size = len(historical)
+		for _, c := range commits {
+			username, _ := extractUsername(c.AuthorEmail, c.Author, usernames)
+			if find, keep := newContributorKeys(c.AuthorEmail, c.Author, username); hasAny(historical, find) {
+				addKeys(historical, keep)
+			}
+		}
+	}
+}
+
 // getNewContributors identifies first-time contributors in a set of commits.
 // It checks if the contributor has any commits before previousVersion.
 func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string) ([]NewContributor, error) {
@@ -476,6 +528,8 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 	if err != nil {
 		return nil, fmt.Errorf("failed to get historical contributors: %w", err)
 	}
+
+	markKnown(historical, commits, g.Usernames)
 
 	// Track which contributors we've already processed in this release
 	seenInRelease := make(map[string]struct{}, len(commits))
