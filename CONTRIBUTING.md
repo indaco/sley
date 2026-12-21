@@ -54,7 +54,7 @@ To set up a development environment for this repository, you can use [devbox](ht
 
 If you prefer not to use Devbox, ensure you have the following tools installed:
 
-- [Go](https://go.dev/dl/) (1.25 or later)
+- [Go](https://go.dev/dl/) (1.26 or later)
 - [just](https://github.com/casey/just): Command runner for project tasks
 - [golangci-lint](https://golangci-lint.run/): For linting Go code
 - [modernize](https://pkg.go.dev/golang.org/x/tools/gopls/internal/analysis/modernize): Run the modernizer analyzer to simplify code
