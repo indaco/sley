@@ -145,6 +145,13 @@ func TestCustomFormat_NoUsername(t *testing.T) {
 		{"unguarded, with a username", link, "u", "- [@u](https://h/u)\n"},
 		{"guarded with if", "- {{if .Username}}@{{.Username}}{{else}}{{.Name}}{{end}}", "", "- dependabot\\[bot\\]\n"},
 		{"guarded with with", "- x{{with .Username}}@{{.}}{{end}}", "", "- x\n"},
+		{"html", "- {{html .Username}}", "", "- dependabot\\[bot\\]\n"},
+		{"urlquery", "- https://h/{{urlquery .Username}}", "", "- dependabot\\[bot\\]\n"},
+		{"js", "- {{js .Username}}", "", "- dependabot\\[bot\\]\n"},
+		{"printf q", `- {{printf "%q" .Username}}`, "", "- dependabot\\[bot\\]\n"},
+		{"printf x", `- {{printf "%x" .Username}}`, "", "- dependabot\\[bot\\]\n"},
+		{"print in a condition", "- {{if print .Username}}@{{end}}", "", "- dependabot\\[bot\\]\n"},
+		{"urlquery, with a username", "- {{urlquery .Username}}", "u", "- u\n"},
 	}
 
 	for _, tt := range tests {
@@ -190,6 +197,34 @@ func TestCustomFormat_ConditionsSeeRawValues(t *testing.T) {
 				if got != tt.want {
 					t.Errorf("got %q, want %q", got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// The quoting functions add backslashes. They must not undo the escaping.
+func TestCustomFormat_QuotedName(t *testing.T) {
+	for _, format := range []string{
+		`{{printf "%q" .Name}}`,
+		`{{.Name | printf "%+q"}}`,
+		"{{js .Name}}",
+		"{{js (print .Name)}}",
+	} {
+		t.Run(format, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{Format: format})
+
+			var sb strings.Builder
+			g.writeContributorEntry(&sb, Contributor{Name: "[x](http://evil.example)", Host: "github.com"}, nil)
+
+			got := sb.String()
+			for i := range got {
+				n := i - len(strings.TrimRight(got[:i], `\`))
+				if got[i] == '[' && n%2 == 0 {
+					t.Errorf("live bracket at %d in %q", i, got)
+				}
+			}
+			if !strings.Contains(got, "evil.example") {
+				t.Errorf("name is missing in %q", got)
 			}
 		})
 	}

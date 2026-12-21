@@ -2,7 +2,10 @@ package changeloggenerator
 
 import (
 	"cmp"
+	"fmt"
+	"strconv"
 	"strings"
+	"text/template"
 )
 
 var (
@@ -74,16 +77,29 @@ func escapeName(s string) string {
 // value, and only the printed text is escaped.
 type mdText string
 
-func (s mdText) String() string { return escapeName(string(s)) }
+// Format quotes before it escapes. The other order doubles the backslash of an
+// escape, and the link is live again.
+func (s mdText) Format(f fmt.State, verb rune) {
+	v := string(s)
+	if verb == 'q' {
+		v, verb = strconv.Quote(v), 's'
+	}
+	fmt.Fprintf(f, fmt.FormatString(f, verb), escapeName(v))
+}
 
-// noUsername marks the place where a format printed an empty username. Git text
-// cannot hold a NUL.
-const noUsername = "\x00"
+// formatFuncs replaces "js", which adds backslashes too.
+var formatFuncs = template.FuncMap{
+	"js": func(args ...any) string {
+		return escapeMarkdown(template.JSEscaper(unescaper.Replace(fmt.Sprint(args...))))
+	},
+}
 
-// mdUser is a username in a format template.
-type mdUser string
+// probeUser stands for a missing username in a second run of a format. It is
+// empty for a condition and "x" when printed, so the two outputs differ only if
+// the format prints the username.
+type probeUser string
 
-func (u mdUser) String() string { return cmp.Or(string(u), noUsername) }
+func (u probeUser) String() string { return cmp.Or(string(u), "x") }
 
 // unescapeCodeSpans removes our escapes from the code spans of a rendered line,
 // because a backslash shows there. Only the rendered line tells where they are.

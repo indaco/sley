@@ -348,34 +348,119 @@ type Contributor struct {
 	Host     string // The git host for URL generation
 }
 
-// getContributors extracts unique contributors from commits.
+// getContributors lists each person once, with the name of the newest commit.
+// A person whose commits all share a key with a listed one is left out, so that
+// an email address gives one entry.
 func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
 	seen := make(map[string]struct{}, len(commits))
 	contributors := make([]Contributor, 0, len(commits))
 
-	ids := make([][]string, len(commits))
-	for i, c := range commits {
-		if username, _ := extractUsername(c.AuthorEmail, c.Author, g.Usernames); !isBlank(username, c.Author) {
-			ids[i] = identities(c.AuthorEmail, c.Author, username)
+	for _, person := range groupByPerson(commits, g.Usernames) {
+		var keys []string
+		listed := true
+		for _, c := range person {
+			ids := identities(c.AuthorEmail, c.Author, c.username)
+			listed = listed && hasAny(seen, ids)
+			keys = append(keys, ids...)
 		}
-	}
-
-	for i, c := range commits {
-		if len(ids[i]) == 0 || hasAny(seen, ids[i]) {
-			continue
+		addKeys(seen, keys)
+		if !listed {
+			contributors = append(contributors, contributorOf(person))
 		}
-		addKeys(seen, ids[i])
-		joinKeys(seen, ids)
-		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
-		contributors = append(contributors, Contributor{
-			Name:     c.Author,
-			Username: username,
-			Email:    c.AuthorEmail,
-			Host:     host,
-		})
 	}
 
 	return contributors
+}
+
+type authoredCommit struct {
+	CommitInfo
+	username, host string
+}
+
+// groupByPerson returns the commits of each person, in the order of their newest
+// commit. Commits with one username are one person. Commits with no username join
+// by name or email, then join at most one username that has their email: two
+// usernames never become one person, also when they share an address.
+func groupByPerson(commits []CommitInfo, usernames map[string]string) [][]authoredCommit {
+	var authors []authoredCommit
+	for _, c := range commits {
+		username, host := extractUsername(c.AuthorEmail, c.Author, usernames)
+		if !isBlank(username, c.Author) {
+			authors = append(authors, authoredCommit{c, username, host})
+		}
+	}
+
+	parent := make([]int, len(authors))
+	for i := range parent {
+		parent[i] = i
+	}
+	root := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
+		}
+		return i
+	}
+
+	byKey := make(map[string]int)
+	owner := make(map[string]int) // email to the first commit with a username
+	for i, a := range authors {
+		var keys []string
+		if a.username == "" {
+			keys = identities(a.AuthorEmail, a.Author, "")
+		} else {
+			keys = identities("", "", a.username)
+			if _, ok := owner[strings.ToLower(a.AuthorEmail)]; !ok && a.AuthorEmail != "" {
+				owner[strings.ToLower(a.AuthorEmail)] = i
+			}
+		}
+		for _, key := range keys {
+			if j, ok := byKey[key]; ok {
+				parent[root(i)] = root(j)
+			} else {
+				byKey[key] = i
+			}
+		}
+	}
+
+	join := make(map[int]int) // group with no username to the commit it joins
+	for i, a := range authors {
+		j, ok := owner[strings.ToLower(a.AuthorEmail)]
+		if !ok || a.username != "" {
+			continue
+		}
+		if _, done := join[root(i)]; !done {
+			join[root(i)] = j
+		}
+	}
+	for r, j := range join {
+		parent[r] = root(j)
+	}
+
+	var people [][]authoredCommit
+	index := make(map[int]int)
+	for i, a := range authors {
+		n, ok := index[root(i)]
+		if !ok {
+			n = len(people)
+			index[root(i)] = n
+			people = append(people, nil)
+		}
+		people[n] = append(people[n], a)
+	}
+	return people
+}
+
+// contributorOf describes a person: the name and email of the newest commit, and
+// the newest username.
+func contributorOf(person []authoredCommit) Contributor {
+	c := Contributor{Name: person[0].Author, Email: person[0].AuthorEmail}
+	for _, a := range person {
+		if a.username != "" {
+			c.Username, c.Host = a.username, a.host
+			break
+		}
+	}
+	return c
 }
 
 // extractUsername returns the username and host of a commit author. The sources,
@@ -438,27 +523,10 @@ func isBlank(username, name string) bool {
 	return username == "" && strings.TrimSpace(name) == ""
 }
 
-// joinKeys adds to seen the keys of each author who has a key in it. It repeats
-// until nothing changes, because a later commit can link two identities.
-func joinKeys(seen map[string]struct{}, authors [][]string) {
-	for size := -1; size != len(seen); {
-		size = len(seen)
-		for _, keys := range authors {
-			if hasAny(seen, keys) {
-				addKeys(seen, keys)
-			}
-		}
-	}
-}
-
-// identities returns the keys of one commit author. Two commits with one key in
-// common have the same author, because people change their email or their name.
-// Without a username the name is a key: two people with one such name then count
-// as one, which is better than a "new contributor" on each new email.
-// The Contributors list and the history use these keys differently: the list
-// joins on the email, so one person who changes the display name is listed once.
-// newContributorKeys does not, so that a first-timer with a shared address still
-// gets the welcome.
+// identities returns the keys of one commit author, because people change their
+// email or their name. Without a username the name is a key: two people with one
+// such name then count as one, which is better than a "new contributor" on each
+// new email.
 func identities(email, name, username string) []string {
 	var ids []string
 	if email != "" {
@@ -548,6 +616,9 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 		}
 		email, authorName := parts[0], parts[1]
 		username, _ := extractUsername(email, authorName, g.Usernames)
+		if isBlank(username, authorName) {
+			continue
+		}
 		_, keep := newContributorKeys(email, authorName, username)
 		addKeys(keys, keep)
 	}

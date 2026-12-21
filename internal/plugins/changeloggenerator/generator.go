@@ -186,7 +186,7 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 // contributorTemplateData holds data for contributor template rendering.
 type contributorTemplateData struct {
 	Name     mdText
-	Username mdUser
+	Username any // string, or probeUser
 	Email    mdText
 	Host     string
 }
@@ -220,7 +220,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 	// Parse template once (thread-safe)
 	g.contribTmplOnce.Do(func() {
-		g.cachedContribTmpl, g.contribTmplErr = template.New("contributor").Parse(format)
+		g.cachedContribTmpl, g.contribTmplErr = template.New("contributor").Funcs(formatFuncs).Parse(format)
 	})
 	if g.contribTmplErr != nil {
 		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
@@ -230,26 +230,44 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 	data := contributorTemplateData{
 		Name:     mdText(contrib.Name),
-		Username: mdUser(contrib.Username),
+		Username: contrib.Username,
 		Email:    mdText(contrib.Email),
 		Host:     host,
 	}
 
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil || strings.Contains(buf.String(), noUsername) {
-		// Fallback on execution error, or on a link to an empty username
+	out, ok := execFormat(tmpl, contrib.Username, func(username any) any {
+		data.Username = username
+		return data
+	})
+	if !ok {
 		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
 
-	sb.WriteString(unescapeCodeSpans(buf.String()))
+	sb.WriteString(unescapeCodeSpans(out))
 	sb.WriteString("\n")
+}
+
+// execFormat renders a format. It fails on an execution error, and on a format
+// that prints a missing username in any form.
+func execFormat(tmpl *template.Template, username string, data func(username any) any) (string, bool) {
+	var out bytes.Buffer
+	if tmpl.Execute(&out, data(username)) != nil {
+		return "", false
+	}
+	if username == "" {
+		var probe bytes.Buffer
+		if tmpl.Execute(&probe, data(probeUser(""))) != nil || probe.String() != out.String() {
+			return "", false
+		}
+	}
+	return out.String(), true
 }
 
 // newContributorTemplateData holds data for new contributor template rendering.
 type newContributorTemplateData struct {
 	Name       mdText
-	Username   mdUser
+	Username   any // string, or probeUser
 	Email      mdText
 	Host       string
 	PRNumber   string
@@ -291,7 +309,7 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 
 	// Parse template once (thread-safe)
 	g.newContribTmplOnce.Do(func() {
-		g.cachedNewContribTmpl, g.newContribTmplErr = template.New("newContributor").Parse(format)
+		g.cachedNewContribTmpl, g.newContribTmplErr = template.New("newContributor").Funcs(formatFuncs).Parse(format)
 	})
 	if g.newContribTmplErr != nil {
 		g.writeNewContributorFallback(sb, nc, remote)
@@ -301,21 +319,23 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 
 	data := newContributorTemplateData{
 		Name:       mdText(nc.Name),
-		Username:   mdUser(nc.Username),
+		Username:   nc.Username,
 		Email:      mdText(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
 	}
 
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil || strings.Contains(buf.String(), noUsername) {
-		// Fallback on execution error, or on a link to an empty username
+	out, ok := execFormat(tmpl, nc.Username, func(username any) any {
+		data.Username = username
+		return data
+	})
+	if !ok {
 		g.writeNewContributorFallback(sb, nc, remote)
 		return
 	}
 
-	sb.WriteString(unescapeCodeSpans(buf.String()))
+	sb.WriteString(unescapeCodeSpans(out))
 	sb.WriteString("\n")
 }
 
@@ -349,7 +369,7 @@ func (g *Generator) writeNewContributorFallback(sb *strings.Builder, nc *NewCont
 			fmt.Fprintf(sb, "* %s made their first contribution in #%s\n", ref, nc.PRNumber)
 		}
 	case nc.FirstCommit.ShortHash != "":
-		if remote != nil && nc.Host != "" {
+		if remote != nil && remote.Host != "" {
 			commitURL := buildCommitURL(remote, nc.FirstCommit.ShortHash)
 			fmt.Fprintf(sb, "* %s made their first contribution in [%s](%s)\n", ref, nc.FirstCommit.ShortHash, commitURL)
 		} else {

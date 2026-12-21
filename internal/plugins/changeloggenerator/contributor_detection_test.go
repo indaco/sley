@@ -124,3 +124,17 @@ func TestResolveSSHAlias_NoSSH(t *testing.T) {
 		t.Errorf("got %q, want the alias", got)
 	}
 }
+
+// A child of "Match exec" keeps the pipe open after ssh stops.
+func TestResolveSSHAlias_OpenPipe(t *testing.T) {
+	g := NewGitOps()
+	g.ExecCommandFn = func(string, ...string) *exec.Cmd { return exec.Command("sh", "-c", "sleep 5 &") }
+
+	start := time.Now()
+	if got := g.resolveSSHAlias("work"); got != "work" {
+		t.Errorf("got %q, want the alias", got)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("waited %v for the child", d)
+	}
+}
