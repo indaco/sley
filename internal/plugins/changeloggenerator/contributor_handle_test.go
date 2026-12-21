@@ -445,6 +445,11 @@ func TestGetNewContributors_OldestCommit(t *testing.T) {
 			commit("jdoe", "a@example.com", "bbb", "feat: two (#11)"),
 			commit("jdoe", "a@example.com", "aaa", "feat: one"),
 		}, ""},
+		{"a later commit links two identities", []CommitInfo{
+			commit(noHandleName, "a@example.com", "ccc", "feat: three (#12)"),
+			commit("jdoe", "b@example.com", "bbb", "feat: two (#11)"),
+			commit("jdoe", "a@example.com", "aaa", "feat: one (#10)"),
+		}, "10"},
 	}
 
 	for _, tt := range tests {
@@ -462,5 +467,25 @@ func TestGetNewContributors_OldestCommit(t *testing.T) {
 				t.Errorf("got %+v, want one entry from aaa with PR %q", got, tt.wantPR)
 			}
 		})
+	}
+}
+
+func TestGetNewContributors_Alternating(t *testing.T) {
+	g := NewGitOps()
+	g.GetHistoricalContributorsFn = func(string) (map[string]struct{}, error) {
+		return map[string]struct{}{}, nil
+	}
+
+	got, err := g.getNewContributors([]CommitInfo{
+		{Author: "alice", AuthorEmail: "a@x.com", Subject: "feat: d (#4)"},
+		{Author: "bob", AuthorEmail: "b@x.com", Subject: "feat: c (#3)"},
+		{Author: "alice", AuthorEmail: "a@x.com", Subject: "feat: b (#2)"},
+		{Author: "bob", AuthorEmail: "b@x.com", Subject: "feat: a (#1)"},
+	}, "v1.0.0")
+	if err != nil {
+		t.Fatalf("getNewContributors: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "alice" || got[0].PRNumber != "2" || got[1].Name != "bob" || got[1].PRNumber != "1" {
+		t.Errorf("got %+v, want alice from #2 and bob from #1", got)
 	}
 }
