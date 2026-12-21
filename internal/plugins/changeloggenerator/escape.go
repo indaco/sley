@@ -3,6 +3,8 @@ package changeloggenerator
 import "strings"
 
 var (
+	unescaper = strings.NewReplacer(`\\`, `\`, `\[`, `[`, `\]`, `]`, `\<`, `<`, `\~`, `~`)
+
 	// A renderer can treat a bare carriage return as a line end. It then breaks
 	// a code span.
 	lineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
@@ -55,6 +57,46 @@ func escapeMarkdown(s string) string {
 		}
 		sb.WriteByte(s[i])
 		i++
+	}
+	return sb.String()
+}
+
+// escapeName is escapeMarkdown for a name or email. A format can put one next to
+// backticks of its own, so it keeps none that could open or close a span there.
+func escapeName(s string) string {
+	return escapeMarkdown(strings.ReplaceAll(s, "`", "'"))
+}
+
+// unescapeCodeSpans removes our escapes from the code spans of a rendered line,
+// because a backslash shows there. Only the rendered line tells where they are.
+func unescapeCodeSpans(line string) string {
+	var sb strings.Builder
+	for i := 0; i < len(line); {
+		n := 1
+		switch {
+		case line[i] == '\\':
+			// An escaped backtick opens no span.
+			n = min(2, len(line)-i)
+		case startsURL(line[i:]):
+			// As in escapeMarkdown, a backtick in a URL opens no span.
+			if n = strings.IndexAny(line[i:], " \t"); n < 0 {
+				n = len(line) - i
+			}
+		case line[i] == '`':
+			n = backtickRun(line[i:])
+			closing := indexBacktickRun(line[i+n:], n)
+			if closing < 0 {
+				break
+			}
+			// A line break can end the block, and the span with it.
+			if span := line[i+n : i+n+closing]; !strings.Contains(span, "\n") {
+				sb.WriteString(line[i:i+n] + unescaper.Replace(span) + line[i:i+n])
+				i += n + closing + n
+				continue
+			}
+		}
+		sb.WriteString(line[i : i+n])
+		i += n
 	}
 	return sb.String()
 }

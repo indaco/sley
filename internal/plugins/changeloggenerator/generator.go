@@ -229,9 +229,9 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	tmpl := g.cachedContribTmpl
 
 	data := contributorTemplateData{
-		Name:     escapeMarkdown(contrib.Name),
+		Name:     escapeName(contrib.Name),
 		Username: contrib.Username,
-		Email:    escapeMarkdown(contrib.Email),
+		Email:    escapeName(contrib.Email),
 		Host:     host,
 	}
 
@@ -242,7 +242,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 		return
 	}
 
-	sb.WriteString(buf.String())
+	sb.WriteString(unescapeCodeSpans(buf.String()))
 	sb.WriteString("\n")
 }
 
@@ -300,9 +300,9 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	tmpl := g.cachedNewContribTmpl
 
 	data := newContributorTemplateData{
-		Name:       escapeMarkdown(nc.Name),
+		Name:       escapeName(nc.Name),
 		Username:   nc.Username,
-		Email:      escapeMarkdown(nc.Email),
+		Email:      escapeName(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
@@ -315,18 +315,20 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 		return
 	}
 
-	sb.WriteString(buf.String())
+	sb.WriteString(unescapeCodeSpans(buf.String()))
 	sb.WriteString("\n")
 }
 
 // getDefaultNewContributorFormat returns the default template based on remote availability.
 func (g *Generator) getDefaultNewContributorFormat(remote *RemoteInfo) string {
 	if remote != nil {
-		// With remote info, we can link to users, PRs, and commits
 		// The PR and commit are on the remote. {{.Host}} is the host of the
 		// profile, the only one known for a remote with no host.
-		baseURL := "https://" + cmp.Or(remote.Host, "{{.Host}}") + "/" + remote.Owner + "/" + remote.Repo
-		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
+		links := *remote
+		links.Host = cmp.Or(remote.Host, "{{.Host}}")
+		prURL := buildPRURL(&links, "{{.PRNumber}}")
+		commitURL := buildCommitURL(&links, "{{.CommitHash}}")
+		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + prURL + "){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + commitURL + "){{end}}{{end}}"
 	}
 	// Without remote info, simpler format
 	return "* {{if .Username}}@{{.Username}}{{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in #{{.PRNumber}}{{else}}{{if .CommitHash}} in {{.CommitHash}}{{end}}{{end}}"
