@@ -2,8 +2,10 @@ package printer
 
 import (
 	"os"
+	"reflect"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/indaco/herald"
 )
 
@@ -50,7 +52,30 @@ func ResolveTheme(name string) herald.Theme {
 	}
 }
 
-// NewTypography creates a herald Typography with the named theme.
+// NewTypography returns a herald Typography for the named theme.
+// The theme agrees with the color profile of stdout.
 func NewTypography(theme string) *herald.Typography {
-	return herald.New(herald.WithTheme(ResolveTheme(theme)))
+	return herald.New(herald.WithTheme(plainTheme(ResolveTheme(theme), lipgloss.Writer.Profile)))
+}
+
+// plainTheme removes colors for ASCII, and colors and text attributes for NoTTY.
+// sley writes herald output with fmt, thus lipgloss does not reduce it.
+func plainTheme(th herald.Theme, p colorprofile.Profile) herald.Theme {
+	if p != colorprofile.NoTTY && p != colorprofile.ASCII {
+		return th
+	}
+	strip := func(s lipgloss.Style) lipgloss.Style {
+		s = s.UnsetForeground().UnsetBackground()
+		if p == colorprofile.NoTTY {
+			s = s.UnsetBold().UnsetFaint().UnsetItalic().UnsetUnderline().UnsetStrikethrough()
+		}
+		return s
+	}
+
+	for _, f := range reflect.ValueOf(&th).Elem().Fields() {
+		if s, ok := reflect.TypeAssert[lipgloss.Style](f); ok {
+			f.Set(reflect.ValueOf(strip(s)))
+		}
+	}
+	return th
 }

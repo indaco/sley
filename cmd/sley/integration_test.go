@@ -628,21 +628,23 @@ func TestIntegration_Discover(t *testing.T) {
 			"packages/lib": "0.5.0",
 		})
 
-		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
+		output, err := runSley(t, dir, "discover", "--no-interactive")
 		if err != nil {
 			t.Fatalf("discover failed: %v, output: %s", err, output)
 		}
 
 		for _, want := range []string{
-			"services/api/.version",
-			"services/web/.version",
-			"packages/lib/.version",
-			"(2.0.0)",
-			"3 version file(s)",
+			"services/api/.version (1.0.0)",
+			"services/web/.version (2.0.0)",
+			"packages/lib/.version (0.5.0)",
+			"Found          : 3 version file(s)",
 		} {
 			if !strings.Contains(output, want) {
 				t.Errorf("expected output to contain %q, got: %s", want, output)
 			}
+		}
+		if strings.Contains(output, "\x1b[") {
+			t.Errorf("expected no ANSI escape codes in piped output, got: %q", output)
 		}
 	})
 
@@ -673,7 +675,7 @@ func TestIntegration_Discover(t *testing.T) {
 	t.Run("handles empty workspace", func(t *testing.T) {
 		dir := t.TempDir()
 
-		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
+		output, err := runSley(t, dir, "discover", "--no-interactive")
 		if err != nil {
 			t.Fatalf("discover failed on empty workspace: %v, output: %s", err, output)
 		}
@@ -910,7 +912,7 @@ func TestIntegration_MultiModule_NestedDirectories(t *testing.T) {
 			"packages/shared/util": "0.2.0",
 		})
 
-		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
+		output, err := runSley(t, dir, "discover", "--no-interactive")
 		if err != nil {
 			t.Fatalf("discover failed: %v, output: %s", err, output)
 		}
