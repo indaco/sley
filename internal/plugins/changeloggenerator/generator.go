@@ -371,7 +371,7 @@ func (g *Generator) WriteVersionedFile(version, content string) error {
 	// Normalize content: trim trailing whitespace and ensure single trailing newline
 	normalizedContent := strings.TrimRight(content, "\n\r\t ") + "\n"
 
-	if err := os.WriteFile(path, []byte(normalizedContent), core.PermPublicRead); err != nil {
+	if err := os.WriteFile(path, []byte(normalizedContent), core.PermPublicRead); err != nil { //nolint:gosec // G306: changelog is a public, committed file
 		return fmt.Errorf("failed to write changelog file %q: %w", path, err)
 	}
 
@@ -549,7 +549,7 @@ func (g *Generator) MergeVersionedFiles() error {
 	sortVersionFiles(files)
 	content := g.buildMergedContent(files)
 
-	if err := os.WriteFile(g.config.ChangelogPath, []byte(content), core.PermPublicRead); err != nil {
+	if err := os.WriteFile(g.config.ChangelogPath, []byte(content), core.PermPublicRead); err != nil { //nolint:gosec // G306: changelog is a public, committed file
 		return fmt.Errorf("failed to write unified changelog %q: %w", g.config.ChangelogPath, err)
 	}
 	return nil
