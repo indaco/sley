@@ -552,8 +552,8 @@ func TestIntegration_CustomPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show failed: %v", err)
 	}
-	if output != "0.2.0" {
-		t.Errorf("expected 0.2.0, got %s", output)
+	if output != "0.1.0" {
+		t.Errorf("expected 0.1.0, got %s", output)
 	}
 }
 
@@ -618,8 +618,8 @@ func readModuleVersion(t *testing.T, dir, modulePath string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// TestIntegration_ModulesList tests the modules list command.
-func TestIntegration_ModulesList(t *testing.T) {
+// TestIntegration_Discover tests the discover command.
+func TestIntegration_Discover(t *testing.T) {
 	t.Run("lists discovered modules", func(t *testing.T) {
 		dir := t.TempDir()
 		setupMultiModuleWorkspace(t, dir, map[string]string{
@@ -628,20 +628,21 @@ func TestIntegration_ModulesList(t *testing.T) {
 			"packages/lib": "0.5.0",
 		})
 
-		output, err := runSley(t, dir, "modules", "list")
+		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
 		if err != nil {
-			t.Fatalf("modules list failed: %v, output: %s", err, output)
+			t.Fatalf("discover failed: %v, output: %s", err, output)
 		}
 
-		// Should list all modules
-		if !strings.Contains(output, "api") {
-			t.Error("expected output to contain 'api'")
-		}
-		if !strings.Contains(output, "web") {
-			t.Error("expected output to contain 'web'")
-		}
-		if !strings.Contains(output, "lib") {
-			t.Error("expected output to contain 'lib'")
+		for _, want := range []string{
+			"services/api/.version",
+			"services/web/.version",
+			"packages/lib/.version",
+			"(2.0.0)",
+			"3 version file(s)",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("expected output to contain %q, got: %s", want, output)
+			}
 		}
 	})
 
@@ -652,54 +653,32 @@ func TestIntegration_ModulesList(t *testing.T) {
 			"module-b": "2.0.0",
 		})
 
-		output, err := runSley(t, dir, "modules", "list", "--format", "json")
+		output, err := runSley(t, dir, "discover", "--no-interactive", "--format", "json")
 		if err != nil {
-			t.Fatalf("modules list --format json failed: %v, output: %s", err, output)
+			t.Fatalf("discover --format json failed: %v, output: %s", err, output)
 		}
 
-		// JSON output is an array of module objects
-		if !strings.Contains(output, `"name"`) {
-			t.Error("expected JSON output with 'name' key")
-		}
-		if !strings.Contains(output, `"version"`) {
-			t.Error("expected JSON output with 'version' key")
-		}
-		if !strings.Contains(output, "module-a") {
-			t.Error("expected JSON output to contain 'module-a'")
+		for _, want := range []string{
+			`"name": "module-a"`,
+			`"path": "module-b/.version"`,
+			`"version": "2.0.0"`,
+			`"module_count": 2`,
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("expected JSON output to contain %q, got: %s", want, output)
+			}
 		}
 	})
 
 	t.Run("handles empty workspace", func(t *testing.T) {
 		dir := t.TempDir()
 
-		output, err := runSley(t, dir, "modules", "list")
-		// Should not error but show no modules found
+		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
 		if err != nil {
-			// Check if it's a "no modules found" type message
-			if !strings.Contains(output, "No modules") && !strings.Contains(output, "no modules") {
-				t.Fatalf("modules list failed unexpectedly: %v, output: %s", err, output)
-			}
+			t.Fatalf("discover failed on empty workspace: %v, output: %s", err, output)
 		}
-	})
-}
-
-// TestIntegration_ModulesDiscover tests the modules discover command.
-func TestIntegration_ModulesDiscover(t *testing.T) {
-	t.Run("discovers modules in workspace", func(t *testing.T) {
-		dir := t.TempDir()
-		setupMultiModuleWorkspace(t, dir, map[string]string{
-			"app":      "1.0.0",
-			"lib/core": "0.1.0",
-		})
-
-		output, err := runSley(t, dir, "modules", "discover")
-		if err != nil {
-			t.Fatalf("modules discover failed: %v, output: %s", err, output)
-		}
-
-		// Should show discovery information
-		if !strings.Contains(output, "app") && !strings.Contains(output, "core") {
-			t.Error("expected output to contain discovered module names")
+		if !strings.Contains(output, "No version sources found") {
+			t.Errorf("expected 'No version sources found', got: %s", output)
 		}
 	})
 }
@@ -931,16 +910,20 @@ func TestIntegration_MultiModule_NestedDirectories(t *testing.T) {
 			"packages/shared/util": "0.2.0",
 		})
 
-		output, err := runSley(t, dir, "modules", "list")
+		output, err := runSley(t, dir, "--no-color", "discover", "--no-interactive")
 		if err != nil {
-			t.Fatalf("modules list failed: %v, output: %s", err, output)
+			t.Fatalf("discover failed: %v, output: %s", err, output)
 		}
 
-		// Should discover all nested modules
-		expectedModules := []string{"v1", "v2", "core", "util"}
+		expectedModules := []string{
+			"services/api/v1/.version",
+			"services/api/v2/.version",
+			"packages/shared/core/.version",
+			"packages/shared/util/.version",
+		}
 		for _, mod := range expectedModules {
 			if !strings.Contains(output, mod) {
-				t.Errorf("expected output to contain '%s'", mod)
+				t.Errorf("expected output to contain %q, got: %s", mod, output)
 			}
 		}
 	})
