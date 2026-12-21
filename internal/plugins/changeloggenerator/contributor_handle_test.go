@@ -341,6 +341,8 @@ func TestGetNewContributors_SamePerson(t *testing.T) {
 		{"same email, name is no longer a handle", "a@example.com" + s + "jdoe", []CommitInfo{commit(noHandleName, "a@example.com")}, 0},
 		{"username differs in case", "1+JDoe@users.noreply.github.com" + s + "J", []CommitInfo{commit("jdoe", "a@example.com")}, 0},
 		{"two emails in one release", "", []CommitInfo{commit(noHandleName, "a@example.com"), commit(noHandleName, "b@example.com")}, 1},
+		{"shared email, two handles", "", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
+		{"shared email, other handle in history", "dev@x.com" + s + "alice", []CommitInfo{commit("bob", "dev@x.com")}, 1},
 		{"a name is not a username", "a@example.com" + s + "name:roe,john", []CommitInfo{commit("Roe, John", "b@example.com")}, 1},
 	}
 

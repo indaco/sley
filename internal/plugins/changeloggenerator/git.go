@@ -291,7 +291,10 @@ func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
 		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
 		// With no username and no name there is nothing to print.
 		blank := username == "" && strings.TrimSpace(c.Author) == ""
-		if blank || markSeen(seen, identities(c.AuthorEmail, c.Author, username)) {
+		ids := identities(c.AuthorEmail, c.Author, username)
+		listed := hasAny(seen, ids)
+		addKeys(seen, ids)
+		if blank || listed {
 			continue
 		}
 		contributors = append(contributors, Contributor{
@@ -373,16 +376,43 @@ func identities(email, name, username string) []string {
 	return ids
 }
 
-// markSeen adds ids to seen and reports whether one of them was there before.
-func markSeen(seen map[string]struct{}, ids []string) bool {
-	found := false
-	for _, id := range ids {
-		if _, ok := seen[id]; ok {
-			found = true
+// newContributorKeys returns the keys to look for and the keys to keep for one
+// commit author. An email alone joins two authors only when one of them has no
+// username, because two people can share one address.
+func newContributorKeys(email, name, username string) (find, keep []string) {
+	email = strings.ToLower(email)
+	if username == "" {
+		keep = identities("", name, "")
+		find = slices.Clone(keep)
+		if email != "" {
+			find = append(find, "any:"+email)
+			keep = append(keep, "any:"+email, "anon:"+email)
 		}
-		seen[id] = struct{}{}
+		return find, keep
 	}
-	return found
+
+	keep = identities("", "", username)
+	find = slices.Clone(keep)
+	if email != "" {
+		find = append(find, "anon:"+email)
+		keep = append(keep, "any:"+email)
+	}
+	return find, keep
+}
+
+// hasAny reports whether seen holds one of the keys.
+func hasAny(seen map[string]struct{}, keys []string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		_, ok := seen[key]
+		return ok
+	})
+}
+
+// addKeys adds keys to seen.
+func addKeys(seen map[string]struct{}, keys []string) {
+	for _, key := range keys {
+		seen[key] = struct{}{}
+	}
 }
 
 // getHistoricalContributors returns the keys of all contributors before a given ref.
@@ -420,7 +450,8 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 		}
 		email, authorName := parts[0], parts[1]
 		username, _ := extractUsername(email, authorName, g.Usernames)
-		markSeen(keys, identities(email, authorName, username))
+		_, keep := newContributorKeys(email, authorName, username)
+		addKeys(keys, keep)
 	}
 
 	return keys, nil
@@ -452,19 +483,17 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 
 	for _, commit := range commits {
 		username, host := extractUsername(commit.AuthorEmail, commit.Author, g.Usernames)
-		ids := identities(commit.AuthorEmail, commit.Author, username)
+		find, keep := newContributorKeys(commit.AuthorEmail, commit.Author, username)
 		// With no username and no name there is nothing to print.
 		blank := username == "" && strings.TrimSpace(commit.Author) == ""
-		if blank || markSeen(seenInRelease, ids) {
+		listed := hasAny(seenInRelease, find)
+		addKeys(seenInRelease, keep)
+		if blank || listed {
 			continue
 		}
 
 		// Check if this is a new contributor (not in historical set)
-		existed := slices.ContainsFunc(ids, func(id string) bool {
-			_, ok := historical[id]
-			return ok
-		})
-		if !existed {
+		if !hasAny(historical, find) {
 			// Extract PR number from commit subject
 			prNumber := ""
 			if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {
