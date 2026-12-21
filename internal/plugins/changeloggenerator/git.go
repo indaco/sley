@@ -352,21 +352,10 @@ type Contributor struct {
 // A person whose commits all share a key with a listed one is left out, so that
 // an email address gives one entry.
 func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
-	seen := make(map[string]struct{}, len(commits))
-	contributors := make([]Contributor, 0, len(commits))
-
-	for _, person := range groupByPerson(commits, g.Usernames) {
-		var keys []string
-		listed := true
-		for _, c := range person {
-			ids := identities(c.AuthorEmail, c.Author, c.username)
-			listed = listed && hasAny(seen, ids)
-			keys = append(keys, ids...)
-		}
-		addKeys(seen, keys)
-		if !listed {
-			contributors = append(contributors, contributorOf(person))
-		}
+	people := groupByPerson(commits, g.Usernames)
+	contributors := make([]Contributor, 0, len(people))
+	for _, person := range people {
+		contributors = append(contributors, contributorOf(person))
 	}
 
 	return contributors

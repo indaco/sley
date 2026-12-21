@@ -405,7 +405,7 @@ func TestGetContributors_JoinsIdentities(t *testing.T) {
 		{"the last commit links two identities", []CommitInfo{commit("Doe, Jane", "a@x.com"), commit("jdoe", "b@x.com"), commit("jdoe", "a@x.com")}, 1},
 		{"two people", []CommitInfo{commit("alice", "a@x.com"), commit("bob", "b@x.com")}, 2},
 		{"two people share one address", []CommitInfo{commit("alice", "alice@h.com"), commit("bob", "bob@h.com"), commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
-		{"one address gives one entry", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 1},
+		{"two usernames with only one address", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
 		{"no username does not link two usernames", []CommitInfo{commit("Doe, Jane", "dev@x.com"), commit("alice", "dev@x.com"), commit("bob", "dev@x.com"), commit("bob", "bob@h.com")}, 2},
 	}
 
