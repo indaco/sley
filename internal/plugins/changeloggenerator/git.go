@@ -654,40 +654,53 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 
 	markKnown(historical, commits, g.Usernames)
 
-	// Track which contributors we've already processed in this release
-	seenInRelease := make(map[string]struct{}, len(commits))
+	// entryOf maps an identity key to its entry, or to -1 for a known contributor.
+	entryOf := make(map[string]int, len(commits))
 	var newContributors []NewContributor
 
+	// The commits are newest first, so the last match is the first contribution.
 	for _, commit := range commits {
 		username, host := extractUsername(commit.AuthorEmail, commit.Author, g.Usernames)
 		if isBlank(username, commit.Author) {
 			continue
 		}
 		find, keep := newContributorKeys(commit.AuthorEmail, commit.Author, username)
-		listed := hasAny(seenInRelease, find)
-		addKeys(seenInRelease, keep)
-		if listed {
-			continue
+
+		entry, listed := -1, false
+		for _, key := range find {
+			if entry, listed = entryOf[key]; listed {
+				break
+			}
 		}
 
 		// Check if this is a new contributor (not in historical set)
-		if !hasAny(historical, find) {
-			// Extract PR number from commit subject
-			prNumber := ""
-			if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {
-				prNumber = matches[1]
+		if !listed {
+			entry = -1
+			if !hasAny(historical, find) {
+				entry = len(newContributors)
+				newContributors = append(newContributors, NewContributor{
+					Contributor: Contributor{
+						Name:     commit.Author,
+						Username: username,
+						Email:    commit.AuthorEmail,
+						Host:     host,
+					},
+				})
 			}
+		}
+		for _, key := range keep {
+			if _, ok := entryOf[key]; !ok {
+				entryOf[key] = entry
+			}
+		}
 
-			newContributors = append(newContributors, NewContributor{
-				Contributor: Contributor{
-					Name:     commit.Author,
-					Username: username,
-					Email:    commit.AuthorEmail,
-					Host:     host,
-				},
-				FirstCommit: commit,
-				PRNumber:    prNumber,
-			})
+		if entry < 0 {
+			continue
+		}
+		newContributors[entry].FirstCommit = commit
+		newContributors[entry].PRNumber = ""
+		if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {
+			newContributors[entry].PRNumber = matches[1]
 		}
 	}
 

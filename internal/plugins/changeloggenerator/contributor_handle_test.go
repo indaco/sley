@@ -417,3 +417,50 @@ func TestGetContributors_JoinsIdentities(t *testing.T) {
 		})
 	}
 }
+
+// git log gives the newest commit first. The entry must show the oldest one.
+func TestGetNewContributors_OldestCommit(t *testing.T) {
+	commit := func(name, email, hash, subject string) CommitInfo {
+		return CommitInfo{Author: name, AuthorEmail: email, ShortHash: hash, Subject: subject}
+	}
+
+	tests := []struct {
+		name    string
+		commits []CommitInfo
+		wantPR  string
+	}{
+		{"same username", []CommitInfo{
+			commit("jdoe", "a@example.com", "bbb", "feat: two (#11)"),
+			commit("jdoe", "a@example.com", "aaa", "feat: one (#10)"),
+		}, "10"},
+		{"older commit joins by email", []CommitInfo{
+			commit("jdoe", "a@example.com", "bbb", "feat: two (#11)"),
+			commit(noHandleName, "a@example.com", "aaa", "feat: one (#10)"),
+		}, "10"},
+		{"older commit has another email", []CommitInfo{
+			commit(noHandleName, "new@example.com", "bbb", "feat: two (#11)"),
+			commit(noHandleName, "old@example.com", "aaa", "feat: one (#10)"),
+		}, "10"},
+		{"oldest commit has no number", []CommitInfo{
+			commit("jdoe", "a@example.com", "bbb", "feat: two (#11)"),
+			commit("jdoe", "a@example.com", "aaa", "feat: one"),
+		}, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGitOps()
+			g.GetHistoricalContributorsFn = func(string) (map[string]struct{}, error) {
+				return map[string]struct{}{}, nil
+			}
+
+			got, err := g.getNewContributors(tt.commits, "v1.0.0")
+			if err != nil {
+				t.Fatalf("getNewContributors: %v", err)
+			}
+			if len(got) != 1 || got[0].PRNumber != tt.wantPR || got[0].FirstCommit.ShortHash != "aaa" {
+				t.Errorf("got %+v, want one entry from aaa with PR %q", got, tt.wantPR)
+			}
+		})
+	}
+}
