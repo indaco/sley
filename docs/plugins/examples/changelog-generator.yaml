@@ -42,8 +42,9 @@ plugins:
       enabled: true
       # format: "{{.Name}}"
       # Commit email to username. It has priority over noreply emails and the author name.
-      # An author with no valid username shows as the plain name. In a custom
-      # format, put {{if .Username}} ... {{end}} around the handle.
+      # An author with no valid username shows as the plain name. A custom
+      # format that needs a missing username is replaced by the default entry.
+      # Put {{if .Username}} ... {{end}} around the handle to keep your format.
       # usernames:
       #   jane.doe@example.com: jdoe
       # icon: "heart"

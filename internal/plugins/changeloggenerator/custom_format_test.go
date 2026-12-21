@@ -66,20 +66,149 @@ func TestCustomFormat_NoLiveLink(t *testing.T) {
 	tests := []struct {
 		name, format, person, want string
 	}{
-		{"empty field in a span", "`{{.Username}}` {{.Name}}", "``[x](u)``", "`` ''\\[x\\](u)''"},
+		{"empty field in a span", "`{{.PRNumber}}` {{.Name}}", "``[x](u)``", "`` ''\\[x\\](u)''"},
 		{"escaped backticks", "\\`{{.Name}}\\`", "[x](u)", "\\`\\[x\\](u)\\`"},
-		{"empty span before a double span", "`{{.Username}}` ``{{.Name}}``", "[x](u)", "`` ``\\[x\\](u)``"},
+		{"empty span before a double span", "`{{.PRNumber}}` ``{{.Name}}``", "[x](u)", "`` ``\\[x\\](u)``"},
 		{"span over a blank line", "`\n\n{{.Name}}`", "[x](u)", "`\n\n\\[x\\](u)`"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{NewContributorsFormat: tt.format})
+			var sb strings.Builder
+			g.writeNewContributorEntry(&sb, &NewContributor{Contributor: Contributor{Name: tt.person}}, nil)
+			if sb.String() != tt.want+"\n" {
+				t.Errorf("got %q, want %q", sb.String(), tt.want)
+			}
+		})
+	}
+}
+
+// A lost backtick pair must not free an escaped value.
+func TestCustomFormat_UnescapeFailsClosed(t *testing.T) {
+	person := Contributor{Name: "[x](http://evil.example)", Username: "u", Email: "a b"}
+	const rest = " `{{.Host}}`"
+
+	tests := []struct {
+		name, format string
+	}{
+		{"newline after a URL", "[@{{.Username}}](https://{{.Host}}/{{.Username}})\n`{{.Email}}` {{.Name}}" + rest},
+		{"bracket after a URL", "[@](https://{{.Host}})`{{.Email}}` {{.Name}}" + rest},
+		{"angle bracket after a URL", "<https://{{.Host}}>`{{.Email}}` {{.Name}}" + rest},
+		{"span with a line break", "`{{.Email}}\n{{.Host}}` {{.Name}}" + rest},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := newContributorGenerator(t, &ContributorsConfig{Format: tt.format})
 			var sb strings.Builder
-			g.writeContributorEntry(&sb, Contributor{Name: tt.person}, &RemoteInfo{Host: "h"})
-			if sb.String() != tt.want+"\n" {
-				t.Errorf("got %q, want %q", sb.String(), tt.want)
+			g.writeContributorEntry(&sb, person, &RemoteInfo{Host: "h"})
+			if !strings.Contains(sb.String(), `\[x\](`) {
+				t.Errorf("got %q, want the name escaped", sb.String())
 			}
 		})
+	}
+}
+
+// GitLab reads "$`...`$" as math, which takes a backtick from a code span.
+func TestEscape_Dollar(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"math pairs", "a $x$ b", `a \$x\$ b`},
+		{"math takes a backtick", "$a`$ [click](http://evil.example) `", "\\$a`$ [click](http://evil.example) `"},
+		{"in a URL", "http://h/$x", "http://h/%24x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := escapeMarkdown(tt.in); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	g := newContributorGenerator(t, &ContributorsConfig{Format: "{{.Name}} `{{.Email}}`"})
+	var sb strings.Builder
+	g.writeContributorEntry(&sb, Contributor{Name: "$a", Email: "b$[x](u)"}, &RemoteInfo{Host: "h"})
+	if want := "\\$a `b$[x](u)`\n"; sb.String() != want {
+		t.Errorf("got %q, want %q", sb.String(), want)
+	}
+}
+
+func TestCustomFormat_NoUsername(t *testing.T) {
+	const link = "- [@{{.Username}}](https://{{.Host}}/{{.Username}})"
+
+	tests := []struct {
+		name, format, user, want string
+	}{
+		{"unguarded", link, "", "- dependabot\\[bot\\]\n"},
+		{"unguarded, with a username", link, "u", "- [@u](https://h/u)\n"},
+		{"guarded with if", "- {{if .Username}}@{{.Username}}{{else}}{{.Name}}{{end}}", "", "- dependabot\\[bot\\]\n"},
+		{"guarded with with", "- x{{with .Username}}@{{.}}{{end}}", "", "- x\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{Format: tt.format, NewContributorsFormat: tt.format})
+			person := Contributor{Name: "dependabot[bot]", Username: tt.user}
+
+			var old, first strings.Builder
+			g.writeContributorEntry(&old, person, &RemoteInfo{Host: "h"})
+			g.writeNewContributorEntry(&first, &NewContributor{Contributor: person}, &RemoteInfo{Host: "h"})
+			if old.String() != tt.want {
+				t.Errorf("contributor: got %q, want %q", old.String(), tt.want)
+			}
+			// The plain new-contributor entry says more than the name.
+			if !strings.Contains(first.String(), strings.TrimPrefix(strings.TrimSuffix(tt.want, "\n"), "- ")) || strings.Contains(first.String(), "[@](") {
+				t.Errorf("new contributor: got %q, want %q", first.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestCustomFormat_ConditionsSeeRawValues(t *testing.T) {
+	const bot = "dependabot[bot]"
+
+	tests := []struct {
+		name, format, want string
+	}{
+		{"ne", `{{if ne .Name "dependabot[bot]"}}{{.Name}}{{end}}`, "\n"},
+		{"eq on the email", `{{if eq .Email "a[b]@x"}}yes{{end}}`, "yes\n"},
+		{"printf", `{{printf "%s" .Name}}`, "dependabot\\[bot\\]\n"},
+		{"if", `{{if .Name}}{{.Name}}{{end}}`, "dependabot\\[bot\\]\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{Format: tt.format, NewContributorsFormat: tt.format})
+			person := Contributor{Name: bot, Email: "a[b]@x"}
+
+			var old, first strings.Builder
+			g.writeContributorEntry(&old, person, &RemoteInfo{Host: "h"})
+			g.writeNewContributorEntry(&first, &NewContributor{Contributor: person}, nil)
+			for _, got := range []string{old.String(), first.String()} {
+				if got != tt.want {
+					t.Errorf("got %q, want %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestParseRemoteURL_Credentials(t *testing.T) {
+	for _, url := range []string{
+		"https://x-access-token:SECRET@github.com/a/r.git",
+		"https://u:p@SECRET@github.com/a/r",
+		"git://SECRET@github.com/a/r.git",
+	} {
+		info, err := parseRemoteURL(url)
+		if err != nil || info.Host != "github.com" || info.Provider != "github" {
+			t.Errorf("parseRemoteURL(%q) = %+v, %v, want host github.com", url, info, err)
+		}
+	}
+
+	_, err := parseRemoteURL("https://x:SECRET@gitlab.com/group/sub/app")
+	if err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("got %v, want an error without the credentials", err)
 	}
 }

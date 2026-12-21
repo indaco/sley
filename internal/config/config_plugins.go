@@ -364,12 +364,15 @@ type ContributorsConfig struct {
 	Enabled bool `yaml:"enabled,omitempty"`
 
 	// Format is a Go template for contributor formatting.
+	// .Username can be empty. Output that needs a missing username
+	// is replaced by the default entry.
 	Format string `yaml:"format,omitempty"`
 
 	// Icon is the icon/emoji for the contributors section header (optional).
 	Icon string `yaml:"icon,omitempty"`
 
 	// ShowName controls whether contributor names are displayed alongside their username link.
+	// A contributor with no username always shows the name.
 	// Default: true. Set to false to show only the username link (e.g., "[@user](...)").
 	ShowName *bool `yaml:"show-name,omitempty"`
 
@@ -379,7 +382,8 @@ type ContributorsConfig struct {
 
 	// NewContributorsFormat is a Go template for new contributor entries.
 	// Available fields: {{.Name}}, {{.Username}}, {{.Host}}, {{.PRNumber}}, {{.CommitHash}}
-	// .Username is empty when no valid username is known.
+	// .Username is empty when no valid username is known. Output that needs
+	// a missing username is replaced by the default entry.
 	// Default: a profile link, or the plain name, then "made their first contribution in [#N](...)".
 	NewContributorsFormat string `yaml:"new-contributors-format,omitempty"`
 

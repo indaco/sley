@@ -185,9 +185,9 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 
 // contributorTemplateData holds data for contributor template rendering.
 type contributorTemplateData struct {
-	Name     string
-	Username string
-	Email    string
+	Name     mdText
+	Username mdUser
+	Email    mdText
 	Host     string
 }
 
@@ -229,15 +229,15 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	tmpl := g.cachedContribTmpl
 
 	data := contributorTemplateData{
-		Name:     escapeName(contrib.Name),
-		Username: contrib.Username,
-		Email:    escapeName(contrib.Email),
+		Name:     mdText(contrib.Name),
+		Username: mdUser(contrib.Username),
+		Email:    mdText(contrib.Email),
 		Host:     host,
 	}
 
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		// Fallback on execution error
+	if err := tmpl.Execute(&buf, data); err != nil || strings.Contains(buf.String(), noUsername) {
+		// Fallback on execution error, or on a link to an empty username
 		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
@@ -248,9 +248,9 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 // newContributorTemplateData holds data for new contributor template rendering.
 type newContributorTemplateData struct {
-	Name       string
-	Username   string
-	Email      string
+	Name       mdText
+	Username   mdUser
+	Email      mdText
 	Host       string
 	PRNumber   string
 	CommitHash string
@@ -300,17 +300,17 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	tmpl := g.cachedNewContribTmpl
 
 	data := newContributorTemplateData{
-		Name:       escapeName(nc.Name),
-		Username:   nc.Username,
-		Email:      escapeName(nc.Email),
+		Name:       mdText(nc.Name),
+		Username:   mdUser(nc.Username),
+		Email:      mdText(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
 	}
 
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		// Fallback on execution error
+	if err := tmpl.Execute(&buf, data); err != nil || strings.Contains(buf.String(), noUsername) {
+		// Fallback on execution error, or on a link to an empty username
 		g.writeNewContributorFallback(sb, nc, remote)
 		return
 	}

@@ -3,12 +3,15 @@ package changeloggenerator
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/git"
 )
 
@@ -20,6 +23,7 @@ const fieldSep = "\x1f"
 // Pre-compiled regexes for URL parsing (compiled once at package init).
 var (
 	// Remote URL formats
+	userInfoRe    = regexp.MustCompile(`//[^/]*@`)
 	sshRemoteRe   = regexp.MustCompile(`git@([^:]+):([^/]+)/([^/]+?)(?:\.git)?$`)
 	httpsRemoteRe = regexp.MustCompile(`https?://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$`)
 	gitRemoteRe   = regexp.MustCompile(`git://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$`)
@@ -236,34 +240,60 @@ func (g *GitOps) getRemoteInfo() (*RemoteInfo, error) {
 
 	url := strings.TrimSpace(string(out))
 	info, err := parseRemoteURL(url)
-	if err != nil || !sshRemoteRe.MatchString(url) || !sshAliasRe.MatchString(info.Host) {
+	if err != nil || !sshRemoteRe.MatchString(url) || info.Provider != "custom" || !sshAliasRe.MatchString(info.Host) {
 		return info, err
 	}
-	return buildRemoteInfo(g.resolveSSHAlias(info.Host), info.Owner, info.Repo), nil
+	return buildRemoteInfo(g.webHost(info.Host), info.Owner, info.Repo), nil
 }
 
-// sshAliasRe matches a host with no dot, thus possibly a name from the SSH
-// config. It also keeps options and shell characters away from ssh.
-var sshAliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+// sshAliasRe matches a host that can be a name from the SSH config. The first
+// character keeps options away from ssh.
+var sshAliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// resolveSSHAlias returns the host that ssh connects to for alias, or alias when
-// ssh cannot tell. A link with the alias in it does not work in a browser.
-func (g *GitOps) resolveSSHAlias(alias string) string {
-	out, err := g.ExecCommandFn("ssh", "-G", alias).Output()
-	if err != nil {
+// webHost returns the web host for the host of an SSH remote. A link with an SSH
+// alias in it does not work in a browser.
+func (g *GitOps) webHost(alias string) string {
+	host := g.resolveSSHAlias(alias)
+	// An address or a local name has no web pages, and it can be private.
+	if _, err := netip.ParseAddr(host); err == nil || !strings.Contains(host, ".") {
 		return alias
 	}
-	for line := range strings.Lines(string(out)) {
+	// A dotted name can be a real web host that SSH sends to another machine.
+	if strings.Contains(alias, ".") && KnownProviders[host] == "" {
+		return alias
+	}
+	return host
+}
+
+// resolveSSHAlias returns the host that ssh connects to for alias, or alias when
+// ssh cannot tell.
+func (g *GitOps) resolveSSHAlias(alias string) string {
+	var out bytes.Buffer
+	cmd := g.ExecCommandFn("ssh", "-G", alias)
+	cmd.Stdout = &out
+	// A child of "Match exec" can keep the pipe open after ssh stops.
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return alias
+	}
+	timer := time.AfterFunc(sshTimeout, func() { _ = cmd.Process.Kill() })
+	defer timer.Stop()
+	if err := cmd.Wait(); err != nil {
+		return alias
+	}
+	for line := range strings.Lines(out.String()) {
 		host, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname ")
 		if !ok {
 			continue
 		}
-		// These serve SSH on port 443 and have no web pages.
+		// These take SSH connections and have no web pages.
 		switch host {
 		case "ssh.github.com":
 			return "github.com"
 		case "altssh.gitlab.com":
 			return "gitlab.com"
+		case "altssh.bitbucket.org", "ssh.bitbucket.org":
+			return "bitbucket.org"
 		}
 		return host
 	}
@@ -291,11 +321,13 @@ func parseRemoteURL(url string) (*RemoteInfo, error) {
 		return buildRemoteInfo(matches[1], matches[2], matches[3]), nil
 	}
 
-	return nil, fmt.Errorf("could not parse remote URL: %s", url)
+	return nil, fmt.Errorf("could not parse remote URL: %s", userInfoRe.ReplaceAllString(url, "//"))
 }
 
 // buildRemoteInfo creates a RemoteInfo with provider detection.
 func buildRemoteInfo(host, owner, repo string) *RemoteInfo {
+	// A URL can carry a token before "@". It must not get into a link.
+	host = host[strings.LastIndex(host, "@")+1:]
 	provider := "custom"
 	if p, ok := KnownProviders[host]; ok {
 		provider = p
@@ -321,16 +353,20 @@ func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
 	seen := make(map[string]struct{}, len(commits))
 	contributors := make([]Contributor, 0, len(commits))
 
-	for _, c := range commits {
-		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
-		// With no username and no name there is nothing to print.
-		blank := username == "" && strings.TrimSpace(c.Author) == ""
-		ids := identities(c.AuthorEmail, c.Author, username)
-		listed := hasAny(seen, ids)
-		addKeys(seen, ids)
-		if blank || listed {
+	ids := make([][]string, len(commits))
+	for i, c := range commits {
+		if username, _ := extractUsername(c.AuthorEmail, c.Author, g.Usernames); !isBlank(username, c.Author) {
+			ids[i] = identities(c.AuthorEmail, c.Author, username)
+		}
+	}
+
+	for i, c := range commits {
+		if len(ids[i]) == 0 || hasAny(seen, ids[i]) {
 			continue
 		}
+		addKeys(seen, ids[i])
+		joinKeys(seen, ids)
+		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
 		contributors = append(contributors, Contributor{
 			Name:     c.Author,
 			Username: username,
@@ -396,10 +432,33 @@ type NewContributor struct {
 	PRNumber    string     // PR number if available (extracted from commit message)
 }
 
+// isBlank reports whether there is nothing to print for an author. Such a commit
+// gives no keys: its email can belong to a real contributor.
+func isBlank(username, name string) bool {
+	return username == "" && strings.TrimSpace(name) == ""
+}
+
+// joinKeys adds to seen the keys of each author who has a key in it. It repeats
+// until nothing changes, because a later commit can link two identities.
+func joinKeys(seen map[string]struct{}, authors [][]string) {
+	for size := -1; size != len(seen); {
+		size = len(seen)
+		for _, keys := range authors {
+			if hasAny(seen, keys) {
+				addKeys(seen, keys)
+			}
+		}
+	}
+}
+
 // identities returns the keys of one commit author. Two commits with one key in
 // common have the same author, because people change their email or their name.
 // Without a username the name is a key: two people with one such name then count
 // as one, which is better than a "new contributor" on each new email.
+// The Contributors list and the history use these keys differently: the list
+// joins on the email, so one person who changes the display name is listed once.
+// newContributorKeys does not, so that a first-timer with a shared address still
+// gets the welcome.
 func identities(email, name, username string) []string {
 	var ids []string
 	if email != "" {
@@ -415,8 +474,9 @@ func identities(email, name, username string) []string {
 }
 
 // newContributorKeys returns the keys to look for and the keys to keep for one
-// commit author. An email alone joins two authors only when one of them has no
-// username, because two people can share one address.
+// commit author. In the New Contributors section an email alone joins two authors
+// only when one of them has no username, because two people can share one
+// address.
 func newContributorKeys(email, name, username string) (find, keep []string) {
 	email = strings.ToLower(email)
 	if username == "" {
@@ -505,6 +565,9 @@ func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames m
 		size = len(historical)
 		for _, c := range commits {
 			username, _ := extractUsername(c.AuthorEmail, c.Author, usernames)
+			if isBlank(username, c.Author) {
+				continue
+			}
 			if find, keep := newContributorKeys(c.AuthorEmail, c.Author, username); hasAny(historical, find) {
 				addKeys(historical, keep)
 			}
@@ -537,12 +600,13 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 
 	for _, commit := range commits {
 		username, host := extractUsername(commit.AuthorEmail, commit.Author, g.Usernames)
+		if isBlank(username, commit.Author) {
+			continue
+		}
 		find, keep := newContributorKeys(commit.AuthorEmail, commit.Author, username)
-		// With no username and no name there is nothing to print.
-		blank := username == "" && strings.TrimSpace(commit.Author) == ""
 		listed := hasAny(seenInRelease, find)
 		addKeys(seenInRelease, keep)
-		if blank || listed {
+		if listed {
 			continue
 		}
 
@@ -569,3 +633,6 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 
 	return newContributors, nil
 }
+
+// sshTimeout bounds "ssh -G", which can run commands from the SSH config.
+var sshTimeout = core.TimeoutShort

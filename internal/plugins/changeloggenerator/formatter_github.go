@@ -80,7 +80,7 @@ func (f *GitHubFormatter) FormatChangelog(
 }
 
 // formatGitHubCommitEntry formats a single commit entry in GitHub style.
-// Format: * **{scope}:** {description} by @{username} in #{pr_number}
+// Format: * **{scope}:** {description} by @{username} (or the name) in #{pr_number}
 func formatGitHubCommitEntry(c *GroupedCommit, remote *RemoteInfo, usernames map[string]string) string {
 	var sb strings.Builder
 

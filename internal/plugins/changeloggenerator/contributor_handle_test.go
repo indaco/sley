@@ -38,7 +38,7 @@ func TestWriteContributorEntry_NoUsername(t *testing.T) {
 		{name: "default format without name", remote: remote, want: plain},
 		{name: "no remote", showName: true, want: plain},
 		{name: "custom format without username", format: "* {{.Name}} <{{.Host}}>", remote: remote, want: "* " + noHandleName + " <github.example.com>\n"},
-		{name: "custom format with username runs as is", format: "- @{{.Username}}", remote: remote, want: "- @\n"},
+		{name: "unguarded custom format falls back to the name", format: "- @{{.Username}}", remote: remote, want: "- Doe, Jane (ACME)\n"},
 		{name: "template parse error", format: "{{.Name", remote: remote, want: plain},
 		{name: "template execution error", format: "{{.Missing}}", remote: remote, want: plain},
 	}
@@ -343,7 +343,9 @@ func TestGetNewContributors_SamePerson(t *testing.T) {
 		{"two emails in one release", "", []CommitInfo{commit(noHandleName, "a@example.com"), commit(noHandleName, "b@example.com")}, 1},
 		{"shared email, two handles", "", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
 		{"shared email, other handle in history", "dev@x.com" + s + "alice", []CommitInfo{commit("bob", "dev@x.com")}, 1},
-		{"a name is not a username", "a@example.com" + s + "name:roe,john", []CommitInfo{commit("Roe, John", "b@example.com")}, 1},
+		{"a name is not a username", "1+renovate[bot]@users.noreply.github.com" + s + "Renovate", []CommitInfo{commit("renovate", "r@x.com")}, 1},
+		{"blank author takes no email from a release author", "", []CommitInfo{commit("  ", "x@x.com"), commit("jdoe", "x@x.com")}, 1},
+		{"blank author takes no email from the history", "dev@x.com" + s + "alice", []CommitInfo{commit("  ", "dev@x.com"), commit("bob", "dev@x.com")}, 1},
 	}
 
 	for _, tt := range tests {
@@ -376,5 +378,27 @@ func TestNewContributorLinks_NoRemoteHost(t *testing.T) {
 
 	if want := "(https://github.com/acme/app/pull/7)"; !strings.Contains(sb.String(), want) {
 		t.Errorf("got %q, want it to contain %q", sb.String(), want)
+	}
+}
+
+func TestGetContributors_JoinsIdentities(t *testing.T) {
+	commit := func(name, email string) CommitInfo { return CommitInfo{Author: name, AuthorEmail: email} }
+
+	tests := []struct {
+		name    string
+		commits []CommitInfo
+		want    int
+	}{
+		{"blank author takes no email", []CommitInfo{commit("  ", "x@x.com"), commit("jdoe", "x@x.com")}, 1},
+		{"the last commit links two identities", []CommitInfo{commit("Doe, Jane", "a@x.com"), commit("jdoe", "b@x.com"), commit("jdoe", "a@x.com")}, 1},
+		{"two people", []CommitInfo{commit("alice", "a@x.com"), commit("bob", "b@x.com")}, 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NewGitOps().getContributors(tt.commits); len(got) != tt.want {
+				t.Errorf("got %v, want %d", got, tt.want)
+			}
+		})
 	}
 }

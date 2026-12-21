@@ -1,20 +1,23 @@
 package changeloggenerator
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 var (
-	unescaper = strings.NewReplacer(`\\`, `\`, `\[`, `[`, `\]`, `]`, `\<`, `<`, `\~`, `~`)
+	unescaper = strings.NewReplacer(`\\`, `\`, `\[`, `[`, `\]`, `]`, `\<`, `<`, `\~`, `~`, `\$`, `$`)
 
 	// A renderer can treat a bare carriage return as a line end. It then breaks
 	// a code span.
 	lineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
 	// A URL takes a backslash in it as text, so an escape there does nothing.
 	// Percent-encoding works and keeps the link.
-	urlChars = strings.NewReplacer("`", "%60", "[", "%5B", "]", "%5D", "<", "%3C", `\`, "%5C")
+	urlChars = strings.NewReplacer("`", "%60", "[", "%5B", "]", "%5D", "<", "%3C", `\`, "%5C", "$", "%24")
 )
 
 // escapeMarkdown stops text from git (author names, commit subjects) from adding
-// markdown links or HTML to the changelog. Bare URLs and @mentions stay: authors
+// markdown links, HTML or GitLab "$" math to the changelog. Bare URLs and @mentions stay: authors
 // write them on purpose.
 // Code spans stay as they are, because a backslash shows there as a character.
 func escapeMarkdown(s string) string {
@@ -52,7 +55,7 @@ func escapeMarkdown(s string) string {
 			sb.WriteString(s[i:end])
 			i = end
 			continue
-		case '\\', '[', ']', '<':
+		case '\\', '[', ']', '<', '$':
 			sb.WriteByte('\\')
 		}
 		sb.WriteByte(s[i])
@@ -67,8 +70,25 @@ func escapeName(s string) string {
 	return escapeMarkdown(strings.ReplaceAll(s, "`", "'"))
 }
 
+// mdText is a name or email in a format template. A condition compares the raw
+// value, and only the printed text is escaped.
+type mdText string
+
+func (s mdText) String() string { return escapeName(string(s)) }
+
+// noUsername marks the place where a format printed an empty username. Git text
+// cannot hold a NUL.
+const noUsername = "\x00"
+
+// mdUser is a username in a format template.
+type mdUser string
+
+func (u mdUser) String() string { return cmp.Or(string(u), noUsername) }
+
 // unescapeCodeSpans removes our escapes from the code spans of a rendered line,
 // because a backslash shows there. Only the rendered line tells where they are.
+// Where the pairing of backticks is not sure, the rest stays as it is: a visible
+// backslash does less harm than a live link.
 func unescapeCodeSpans(line string) string {
 	var sb strings.Builder
 	for i := 0; i < len(line); {
@@ -78,9 +98,11 @@ func unescapeCodeSpans(line string) string {
 			// An escaped backtick opens no span.
 			n = min(2, len(line)-i)
 		case startsURL(line[i:]):
-			// As in escapeMarkdown, a backtick in a URL opens no span.
 			if n = strings.IndexAny(line[i:], " \t"); n < 0 {
 				n = len(line) - i
+			}
+			if strings.ContainsAny(line[i:i+n], "`\n") {
+				return sb.String() + line[i:]
 			}
 		case line[i] == '`':
 			n = backtickRun(line[i:])
@@ -89,11 +111,13 @@ func unescapeCodeSpans(line string) string {
 				break
 			}
 			// A line break can end the block, and the span with it.
-			if span := line[i+n : i+n+closing]; !strings.Contains(span, "\n") {
-				sb.WriteString(line[i:i+n] + unescaper.Replace(span) + line[i:i+n])
-				i += n + closing + n
-				continue
+			span := line[i+n : i+n+closing]
+			if strings.Contains(span, "\n") {
+				return sb.String() + line[i:]
 			}
+			sb.WriteString(line[i:i+n] + unescaper.Replace(span) + line[i:i+n])
+			i += n + closing + n
+			continue
 		}
 		sb.WriteString(line[i : i+n])
 		i += n
