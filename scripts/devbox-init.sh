@@ -34,14 +34,6 @@ if command_exists go; then
     install_go_tool "modernize" "golang.org/x/tools/gopls/internal/analysis/modernize/cmd/modernize@v0.23.0"
     # x/vuln v1.9.0 requires go 1.26
     install_go_tool "govulncheck" "golang.org/x/vuln/cmd/govulncheck@v1.9.0"
-
-    # goreportcard-cli requires manual installation:
-    # git clone https://github.com/gojp/goreportcard.git && cd goreportcard && make install && go install ./cmd/goreportcard-cli
-    if command_exists goreportcard-cli; then
-        log_faint "goreportcard-cli already installed"
-    else
-        log_faint "goreportcard-cli not installed (optional) - see: https://github.com/gojp/goreportcard"
-    fi
 else
     log_warning "Go not available - skipping Go tools installation"
 fi
@@ -80,8 +72,7 @@ log_faint "  just all            - Clean and build"
 log_faint "  just fmt            - Format code"
 log_faint "  just modernize      - Run go-modernize with auto-fix"
 log_faint "  just lint           - Run golangci-lint"
-log_faint "  just reportcard     - Run goreportcard-cli"
-log_faint "  just check          - Run modernize, lint, and reportcard"
+log_faint "  just check          - Run modernize and lint"
 log_faint "  just security-scan  - Run govulncheck"
 log_faint "  just test           - Run all tests and print code coverage value"
 log_faint "  just test-force     - Clean go tests cache and run all tests"

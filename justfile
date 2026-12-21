@@ -74,18 +74,13 @@ lint:
     @. {{ logger }} && log_info "Running golangci-lint"
     golangci-lint run ./...
 
-# Run goreportcard-cli
-reportcard:
-    @. {{ logger }} && log_info "Running goreportcard-cli"
-    goreportcard-cli -v
-
 # Run govulncheck
 security-scan:
     @. {{ logger }} && log_info "Running govulncheck"
     govulncheck ./...
 
-# Run modernize, lint, and reportcard
-check: fmt modernize lint reportcard
+# Run modernize and lint
+check: fmt modernize lint
 
 # Run go mod tidy
 tidy:
