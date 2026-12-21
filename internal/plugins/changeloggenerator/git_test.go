@@ -14,7 +14,7 @@ var fakeGitCommands = map[string]string{}
 var s = fieldSep
 
 // commitLogFormat is the git log --pretty=format string used by getCommitsWithMeta.
-var commitLogFormat = "git log --pretty=format:%H" + s + "%h" + s + "%s" + s + "%an" + s + "%ae"
+var commitLogFormat = "git log --pretty=format:%H" + s + "%h" + s + "%s" + s + "%an" + s + "%ae --end-of-options"
 
 func fakeExecCommand(command string, args ...string) *exec.Cmd {
 	cmdStr := command + " " + strings.Join(args, " ")
