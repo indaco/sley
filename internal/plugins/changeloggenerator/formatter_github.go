@@ -45,11 +45,16 @@ func (f *GitHubFormatter) FormatChangelog(
 		}
 	}
 
+	var usernames map[string]string
+	if f.config.Contributors != nil {
+		usernames = f.config.Contributors.Usernames
+	}
+
 	// Write breaking changes section first if there are any
 	if len(breakingChanges) > 0 {
 		sb.WriteString(f.formatBreakingChangesHeader())
 		for _, c := range breakingChanges {
-			entry := formatGitHubCommitEntry(c, remote)
+			entry := formatGitHubCommitEntry(c, remote, usernames)
 			sb.WriteString(entry)
 		}
 		sb.WriteString("\n")
@@ -59,7 +64,7 @@ func (f *GitHubFormatter) FormatChangelog(
 	if len(regularChanges) > 0 {
 		sb.WriteString("### What's Changed\n\n")
 		for _, c := range regularChanges {
-			entry := formatGitHubCommitEntry(c, remote)
+			entry := formatGitHubCommitEntry(c, remote, usernames)
 			sb.WriteString(entry)
 		}
 		sb.WriteString("\n")
@@ -76,7 +81,7 @@ func (f *GitHubFormatter) FormatChangelog(
 
 // formatGitHubCommitEntry formats a single commit entry in GitHub style.
 // Format: * **{scope}:** {description} by @{username} in #{pr_number}
-func formatGitHubCommitEntry(c *GroupedCommit, remote *RemoteInfo) string {
+func formatGitHubCommitEntry(c *GroupedCommit, remote *RemoteInfo, usernames map[string]string) string {
 	var sb strings.Builder
 
 	// Use * bullet (GitHub style)
@@ -90,10 +95,12 @@ func formatGitHubCommitEntry(c *GroupedCommit, remote *RemoteInfo) string {
 	// Add description
 	sb.WriteString(c.Description)
 
-	// Add author attribution using extractUsername
-	username, _ := extractUsername(c.AuthorEmail, c.Author)
+	// Attribute the author by username, else by name
+	username, _ := extractUsername(c.AuthorEmail, c.Author, usernames)
 	if username != "" {
 		fmt.Fprintf(&sb, " by @%s", username)
+	} else if name := strings.TrimSpace(c.Author); name != "" {
+		fmt.Fprintf(&sb, " by %s", name)
 	}
 
 	// Add PR reference if present

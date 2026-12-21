@@ -46,6 +46,9 @@ func NewChangelogGenerator(cfg *Config) (*ChangelogGeneratorPlugin, error) {
 	}
 
 	gitOps := NewGitOps()
+	if cfg.Contributors != nil {
+		gitOps.Usernames = cfg.Contributors.Usernames
+	}
 
 	generator, err := NewGenerator(cfg, gitOps)
 	if err != nil {

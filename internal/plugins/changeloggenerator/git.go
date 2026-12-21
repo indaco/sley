@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/git"
 )
 
@@ -76,6 +77,8 @@ type GitOps struct {
 	// TagPrefix scopes tag resolution to tags matching this prefix.
 	// Empty means use the latest tag globally.
 	TagPrefix string
+	// Usernames maps lowercase commit emails to usernames.
+	Usernames map[string]string
 }
 
 // NewGitOps creates a new GitOps with default implementations.
@@ -85,7 +88,7 @@ func NewGitOps() *GitOps {
 	g.GetCommitsWithMetaFn = g.getCommitsWithMeta
 	g.GetRemoteInfoFn = g.getRemoteInfo
 	g.GetLatestTagFn = g.getLatestTag
-	g.GetContributorsFn = getContributors // pure function, no exec dependency
+	g.GetContributorsFn = g.getContributors
 	g.GetHistoricalContributorsFn = g.getHistoricalContributors
 	g.GetNewContributorsFn = g.getNewContributors
 	return g
@@ -279,7 +282,7 @@ type Contributor struct {
 }
 
 // getContributors extracts unique contributors from commits.
-func getContributors(commits []CommitInfo) []Contributor {
+func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
 	seen := make(map[string]bool, len(commits))
 	contributors := make([]Contributor, 0, len(commits))
 
@@ -291,7 +294,7 @@ func getContributors(commits []CommitInfo) []Contributor {
 		seen[key] = true
 
 		// Extract username from email if it follows known patterns
-		username, host := extractUsername(c.AuthorEmail, c.Author)
+		username, host := extractUsername(c.AuthorEmail, c.Author, g.Usernames)
 		contributors = append(contributors, Contributor{
 			Name:     c.Author,
 			Username: username,
@@ -303,9 +306,15 @@ func getContributors(commits []CommitInfo) []Contributor {
 	return contributors
 }
 
-// extractUsername tries to extract username and host from noreply email addresses.
-// Supports GitHub, GitLab, and other providers.
-func extractUsername(email, authorName string) (username string, host string) {
+// extractUsername returns the username and host of a commit author. The sources,
+// in order: the usernames map, a noreply email address, the author name.
+// The username is empty when no source gives a valid one.
+func extractUsername(email, authorName string, usernames map[string]string) (username string, host string) {
+	// An empty host means the host of the remote.
+	if mapped := usernames[strings.ToLower(email)]; config.IsValidUsername(mapped) {
+		return mapped, ""
+	}
+
 	// GitHub noreply format: 12345+username@users.noreply.github.com
 	// or: username@users.noreply.github.com
 	if matches := githubNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
@@ -322,9 +331,13 @@ func extractUsername(email, authorName string) (username string, host string) {
 		return matches[1], "codeberg.org"
 	}
 
-	// Fall back to using author name converted to lowercase with spaces removed
-	// This is a best-effort guess
-	return strings.ToLower(strings.ReplaceAll(authorName, " ", "")), ""
+	// Guess from the author name. A name such as "Doe, Jane (ACME)" gives no
+	// handle: a wrong one makes a link to a profile that cannot exist.
+	if guess := strings.ToLower(strings.ReplaceAll(authorName, " ", "")); config.IsValidUsername(guess) {
+		return guess, ""
+	}
+
+	return "", ""
 }
 
 // NewContributor represents a first-time contributor with their first contribution details.
@@ -334,7 +347,16 @@ type NewContributor struct {
 	PRNumber    string     // PR number if available (extracted from commit message)
 }
 
-// getHistoricalContributors returns all unique contributor usernames before a given ref.
+// contributorKey identifies a contributor across releases. Authors without a
+// username are told apart by email.
+func contributorKey(email, username string) string {
+	if username != "" {
+		return username
+	}
+	return strings.ToLower(email)
+}
+
+// getHistoricalContributors returns the keys of all contributors before a given ref.
 // This is used to determine if a contributor is new (first-time) in this release.
 func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{}, error) {
 	if beforeRef == "" {
@@ -358,7 +380,7 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 		return nil, fmt.Errorf("git log failed: %w", err)
 	}
 
-	usernames := make(map[string]struct{})
+	keys := make(map[string]struct{})
 	for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
 		if line == "" {
 			continue
@@ -368,13 +390,11 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 			continue
 		}
 		email, authorName := parts[0], parts[1]
-		username, _ := extractUsername(email, authorName)
-		if username != "" {
-			usernames[username] = struct{}{}
-		}
+		username, _ := extractUsername(email, authorName, g.Usernames)
+		keys[contributorKey(email, username)] = struct{}{}
 	}
 
-	return usernames, nil
+	return keys, nil
 }
 
 // prNumberExtractRe extracts PR number from commit messages like "(#123)" or "Merge pull request #123".
@@ -391,25 +411,28 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 		}
 	}
 
-	// Get historical contributor usernames (before this release)
-	historicalUsernames, err := g.GetHistoricalContributorsFn(previousVersion)
+	// Get historical contributors (before this release)
+	historical, err := g.GetHistoricalContributorsFn(previousVersion)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get historical contributors: %w", err)
 	}
 
-	// Track which usernames we've already processed in this release
+	// Track which contributors we've already processed in this release
 	seenInRelease := make(map[string]bool, len(commits))
 	var newContributors []NewContributor
 
 	for _, commit := range commits {
-		username, host := extractUsername(commit.AuthorEmail, commit.Author)
-		if username == "" || seenInRelease[username] {
+		username, host := extractUsername(commit.AuthorEmail, commit.Author, g.Usernames)
+		key := contributorKey(commit.AuthorEmail, username)
+		// With no username and no name there is nothing to print.
+		blank := username == "" && strings.TrimSpace(commit.Author) == ""
+		if blank || seenInRelease[key] {
 			continue
 		}
-		seenInRelease[username] = true
+		seenInRelease[key] = true
 
 		// Check if this is a new contributor (not in historical set)
-		if _, existed := historicalUsernames[username]; !existed {
+		if _, existed := historical[key]; !existed {
 			// Extract PR number from commit subject
 			prNumber := ""
 			if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {

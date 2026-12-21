@@ -203,7 +203,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 	// If no host available, fall back to simple format
 	if host == "" {
-		fmt.Fprintf(sb, "- @%s\n", contrib.Username)
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, ""))
 		return
 	}
 
@@ -222,7 +222,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 		g.cachedContribTmpl, g.contribTmplErr = template.New("contributor").Parse(format)
 	})
 	if g.contribTmplErr != nil {
-		fmt.Fprintf(sb, "- [@%s](https://%s/%s)\n", contrib.Username, host, contrib.Username)
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
 	tmpl := g.cachedContribTmpl
@@ -237,7 +237,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		// Fallback on execution error
-		fmt.Fprintf(sb, "- [@%s](https://%s/%s)\n", contrib.Username, host, contrib.Username)
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
 
@@ -323,38 +323,48 @@ func (g *Generator) getDefaultNewContributorFormat(remote *RemoteInfo) string {
 	if remote != nil {
 		// With remote info, we can link to users, PRs, and commits
 		baseURL := "https://{{.Host}}/" + remote.Owner + "/" + remote.Repo
-		return "* [@{{.Username}}](https://{{.Host}}/{{.Username}}) made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
+		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
 	}
 	// Without remote info, simpler format
-	return "* @{{.Username}} made their first contribution{{if .PRNumber}} in #{{.PRNumber}}{{else}}{{if .CommitHash}} in {{.CommitHash}}{{end}}{{end}}"
+	return "* {{if .Username}}@{{.Username}}{{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in #{{.PRNumber}}{{else}}{{if .CommitHash}} in {{.CommitHash}}{{end}}{{end}}"
 }
 
 // writeNewContributorFallback writes a simple entry when template fails.
 func (g *Generator) writeNewContributorFallback(sb *strings.Builder, nc *NewContributor, remote *RemoteInfo) {
+	// nc.Host is empty for a username that does not come from a noreply email.
+	// Such an entry gets no profile link here.
+	ref := contributorRef(nc.Name, nc.Username, nc.Host)
+
 	switch {
 	case nc.PRNumber != "":
 		if remote != nil {
 			prURL := buildPRURL(remote, nc.PRNumber)
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution in [#%s](%s)\n",
-				nc.Username, nc.Host, nc.Username, nc.PRNumber, prURL)
+			fmt.Fprintf(sb, "* %s made their first contribution in [#%s](%s)\n", ref, nc.PRNumber, prURL)
 		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution in #%s\n", nc.Username, nc.PRNumber)
+			fmt.Fprintf(sb, "* %s made their first contribution in #%s\n", ref, nc.PRNumber)
 		}
 	case nc.FirstCommit.ShortHash != "":
 		if remote != nil && nc.Host != "" {
 			commitURL := buildCommitURL(remote, nc.FirstCommit.ShortHash)
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution in [%s](%s)\n",
-				nc.Username, nc.Host, nc.Username, nc.FirstCommit.ShortHash, commitURL)
+			fmt.Fprintf(sb, "* %s made their first contribution in [%s](%s)\n", ref, nc.FirstCommit.ShortHash, commitURL)
 		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution in %s\n", nc.Username, nc.FirstCommit.ShortHash)
+			fmt.Fprintf(sb, "* %s made their first contribution in %s\n", ref, nc.FirstCommit.ShortHash)
 		}
 	default:
-		if remote != nil && nc.Host != "" {
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution\n",
-				nc.Username, nc.Host, nc.Username)
-		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution\n", nc.Username)
-		}
+		fmt.Fprintf(sb, "* %s made their first contribution\n", ref)
+	}
+}
+
+// contributorRef returns the profile link, the handle when there is no host,
+// or the plain name when there is no username.
+func contributorRef(name, username, host string) string {
+	switch {
+	case username == "":
+		return name
+	case host == "":
+		return "@" + username
+	default:
+		return fmt.Sprintf("[@%s](https://%s/%s)", username, host, username)
 	}
 }
 

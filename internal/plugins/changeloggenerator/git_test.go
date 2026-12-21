@@ -366,6 +366,7 @@ func TestExtractUsername(t *testing.T) {
 		name       string
 		email      string
 		authorName string
+		usernames  map[string]string
 		wantUser   string
 		wantHost   string
 	}{
@@ -411,12 +412,120 @@ func TestExtractUsername(t *testing.T) {
 			wantUser:   "developer",
 			wantHost:   "",
 		},
+		{
+			name:       "Name with comma and parentheses",
+			email:      "test@example.com",
+			authorName: "Doe, Jane (ACME)",
+			wantUser:   "",
+		},
+		{
+			name:       "Name with non-ASCII letters",
+			email:      "test@example.com",
+			authorName: "José Ñandú",
+			wantUser:   "",
+		},
+		{
+			name:       "Name with markdown link characters",
+			email:      "test@example.com",
+			authorName: "a](http://evil.example)[b",
+			wantUser:   "",
+		},
+		{
+			name:       "Name with tab",
+			email:      "test@example.com",
+			authorName: "Jane\tDoe",
+			wantUser:   "",
+		},
+		{
+			name:       "Empty name",
+			email:      "test@example.com",
+			authorName: "",
+			wantUser:   "",
+		},
+		{
+			name:       "Name with only spaces",
+			email:      "test@example.com",
+			authorName: "   ",
+			wantUser:   "",
+		},
+		{
+			name:       "Name that starts with a hyphen",
+			email:      "test@example.com",
+			authorName: "-jane",
+			wantUser:   "",
+		},
+		{
+			name:       "Name that starts with a dot",
+			email:      "test@example.com",
+			authorName: ".jane",
+			wantUser:   "",
+		},
+		{
+			name:       "Name that ends with a dot",
+			email:      "test@example.com",
+			authorName: "Jane D.",
+			wantUser:   "",
+		},
+		{
+			name:       "Name with inner punctuation",
+			email:      "test@example.com",
+			authorName: "Jane_Doe-Roe.Jr",
+			wantUser:   "jane_doe-roe.jr",
+		},
+		{
+			name:       "Map hit",
+			email:      "jane.doe@example.com",
+			authorName: "Doe, Jane",
+			usernames:  map[string]string{"jane.doe@example.com": "jdoe"},
+			wantUser:   "jdoe",
+			wantHost:   "",
+		},
+		{
+			name:       "Map hit with different case",
+			email:      "Jane.Doe@Example.com",
+			authorName: "Doe, Jane",
+			usernames:  map[string]string{"jane.doe@example.com": "jdoe"},
+			wantUser:   "jdoe",
+			wantHost:   "",
+		},
+		{
+			name:       "Map comes before noreply",
+			email:      "1+old@users.noreply.github.com",
+			authorName: "Old",
+			usernames:  map[string]string{"1+old@users.noreply.github.com": "new"},
+			wantUser:   "new",
+			wantHost:   "",
+		},
+		{
+			name:       "Invalid map value falls through to the guess",
+			email:      "jane@example.com",
+			authorName: "Jane Roe",
+			usernames:  map[string]string{"jane@example.com": "@jdoe"},
+			wantUser:   "janeroe",
+			wantHost:   "",
+		},
+		{
+			name:       "Invalid map value falls through to noreply",
+			email:      "1+octo@users.noreply.github.com",
+			authorName: "Octo",
+			usernames:  map[string]string{"1+octo@users.noreply.github.com": ""},
+			wantUser:   "octo",
+			wantHost:   "github.com",
+		},
+		{
+			name:       "Nil map",
+			email:      "jane@example.com",
+			authorName: "Jane Roe",
+			usernames:  nil,
+			wantUser:   "janeroe",
+			wantHost:   "",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 
-			gotUser, gotHost := extractUsername(tt.email, tt.authorName)
+			gotUser, gotHost := extractUsername(tt.email, tt.authorName, tt.usernames)
 			if gotUser != tt.wantUser {
 				t.Errorf("username = %q, want %q", gotUser, tt.wantUser)
 			}
@@ -436,7 +545,7 @@ func TestGetContributors(t *testing.T) {
 		{Author: "Charlie", AuthorEmail: "charlie@users.noreply.github.com"},
 	}
 
-	contributors := getContributors(commits)
+	contributors := NewGitOps().getContributors(commits)
 
 	if len(contributors) != 3 {
 		t.Fatalf("expected 3 unique contributors, got %d", len(contributors))

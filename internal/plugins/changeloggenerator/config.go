@@ -1,6 +1,12 @@
 package changeloggenerator
 
-import "github.com/indaco/sley/internal/config"
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/indaco/sley/internal/config"
+)
 
 // DefaultGroupIcons maps default group labels to their icons.
 // These are used when UseDefaultIcons is enabled.
@@ -28,10 +34,10 @@ const DefaultNewContributorsIcon = "\U0001F389" // party popper 🎉
 const DefaultBreakingChangesIcon = "\u26A0\uFE0F" // warning sign ⚠️
 
 // DefaultContributorFormat is the default Go template for contributor entries (with name).
-const DefaultContributorFormat = "- {{.Name}} ([@{{.Username}}](https://{{.Host}}/{{.Username}}))"
+const DefaultContributorFormat = "- {{.Name}}{{if .Username}} ([@{{.Username}}](https://{{.Host}}/{{.Username}})){{end}}"
 
 // DefaultContributorFormatNoName is the Go template for contributor entries without name.
-const DefaultContributorFormatNoName = "- [@{{.Username}}](https://{{.Host}}/{{.Username}})"
+const DefaultContributorFormatNoName = "- {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}}"
 
 // Config holds the internal configuration for the changelog generator plugin.
 type Config struct {
@@ -121,6 +127,7 @@ type ContributorsConfig struct {
 	ShowNewContributors   bool
 	NewContributorsFormat string
 	NewContributorsIcon   string
+	Usernames             map[string]string // keys are lowercase emails
 }
 
 // DefaultConfig returns the default changelog generator configuration.
@@ -281,11 +288,25 @@ func convertContributorsConfig(cfg *config.ChangelogGeneratorConfig) *Contributo
 		ShowNewContributors:   cfg.Contributors.GetShowNewContributors(),
 		NewContributorsFormat: cfg.Contributors.NewContributorsFormat,
 		NewContributorsIcon:   cfg.Contributors.NewContributorsIcon,
+		Usernames:             lowercaseKeys(cfg.Contributors.Usernames),
 	}
 
 	applyDefaultContributorFormat(contrib)
 	applyDefaultContributorIcons(contrib, cfg.UseDefaultIcons)
 	return contrib
+}
+
+// lowercaseKeys prepares the username map for a lookup that ignores case.
+// Sorted order makes the result stable when two keys differ only in case.
+func lowercaseKeys(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out[strings.ToLower(k)] = m[k]
+	}
+	return out
 }
 
 // defaultContributorsConfig returns the default contributors configuration.
