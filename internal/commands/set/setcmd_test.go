@@ -31,6 +31,14 @@ func TestCLI_SetVersionCommandVariants(t *testing.T) {
 		{"set with pre-release", []string{"sley", "set", "3.0.0", "--pre", "beta.2"}, "3.0.0-beta.2"},
 		{"set with metadata", []string{"sley", "set", "1.0.0", "--meta", "001"}, "1.0.0+001"},
 		{"set with pre and meta", []string{"sley", "set", "1.0.0", "--pre", "alpha.1", "--meta", "exp.sha.5114f85"}, "1.0.0-alpha.1+exp.sha.5114f85"},
+		{"argument with pre and build", []string{"sley", "set", "1.2.3-rc.1+7"}, "1.2.3-rc.1+7"},
+		{"argument with pre only", []string{"sley", "set", "1.2.3-rc.1"}, "1.2.3-rc.1"},
+		{"argument with build only", []string{"sley", "set", "1.2.3+7"}, "1.2.3+7"},
+		{"pre flag overrides argument", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1"}, "1.2.3-beta.1+7"},
+		{"meta flag overrides argument", []string{"sley", "set", "1.2.3-rc.1+7", "--meta", "9"}, "1.2.3-rc.1+9"},
+		{"both flags override argument", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1", "--meta", "9"}, "1.2.3-beta.1+9"},
+		{"empty flags clear argument parts", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "", "--meta", ""}, "1.2.3"},
+		{"flags do not carry over to the next run", []string{"sley", "set", "1.2.3-rc.1+7"}, "1.2.3-rc.1+7"},
 	}
 
 	for _, tt := range tests {
@@ -278,6 +286,60 @@ func TestCLI_SetVersionCommand_MultiModule_WithPreAndMeta(t *testing.T) {
 	}
 	if gotB != expected {
 		t.Errorf("module-b version = %q, want %q", gotB, expected)
+	}
+}
+
+func TestCLI_SetVersionCommand_MultiModule_FullVersionArgument(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	modules := []string{"module-a", "module-b"}
+	for _, m := range modules {
+		dir := filepath.Join(tmpDir, m)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		testutils.WriteTempVersionFile(t, dir, "1.0.0")
+	}
+
+	cfg := &config.Config{
+		Path: ".version",
+		Workspace: &config.WorkspaceConfig{
+			Discovery: &config.DiscoveryConfig{
+				Enabled:        new(true),
+				Recursive:      new(true),
+				ModuleMaxDepth: new(10),
+			},
+		},
+	}
+	appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg)})
+
+	const want = "4.0.0-rc.1+7"
+	testutils.RunCLITest(t, appCli, []string{"sley", "set", want, "--all"}, tmpDir)
+
+	for _, m := range modules {
+		if got := testutils.ReadTempVersionFile(t, filepath.Join(tmpDir, m)); got != want {
+			t.Errorf("%s version = %q, want %q", m, got, want)
+		}
+	}
+}
+
+func TestRun_HelpDescribesVersionPartFlags(t *testing.T) {
+	cmd := Run(&config.Config{})
+
+	if want := "[--meta data]"; !strings.Contains(cmd.UsageText, want) {
+		t.Errorf("got usage text %q, want it to contain %q", cmd.UsageText, want)
+	}
+
+	usage := map[string]string{}
+	for _, f := range cmd.Flags {
+		if sf, ok := f.(*cli.StringFlag); ok {
+			usage[sf.Name] = sf.Usage
+		}
+	}
+	for _, name := range []string{"pre", "meta"} {
+		if want := "overrides"; !strings.Contains(usage[name], want) {
+			t.Errorf("--%s: got usage %q, want it to contain %q", name, usage[name], want)
+		}
 	}
 }
 
