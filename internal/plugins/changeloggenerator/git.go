@@ -619,6 +619,8 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 var prNumberExtractRe = regexp.MustCompile(`#(\d+)`)
 
 // markKnown adds to historical the keys of each release author who is in it.
+// An author with no username is found by name, or by an email that such an author
+// used: an email of a username alone can be shared.
 // It repeats until nothing changes, so that the commit order has no effect.
 func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames map[string]string) {
 	for size := -1; size != len(historical); {
@@ -629,9 +631,11 @@ func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames m
 				continue
 			}
 			find, keep := newContributorKeys(c.AuthorEmail, c.Author, username)
-			// A shared email alone must not pass "known" on to another username.
 			if username == "" {
 				find = identities("", c.Author, "")
+				if c.AuthorEmail != "" {
+					find = append(find, "anon:"+strings.ToLower(c.AuthorEmail))
+				}
 			}
 			if hasAny(historical, find) {
 				addKeys(historical, keep)
