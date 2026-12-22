@@ -110,13 +110,13 @@ func TestCustomFormat_UnescapeFailsClosed(t *testing.T) {
 	}
 }
 
-// GitLab reads "$`...`$" as math, which takes a backtick from a code span.
+// GitHub and GitLab read "$...$" as math. GitLab reads "$`...`$" as math, which takes a backtick from a code span.
 func TestEscape_Dollar(t *testing.T) {
 	tests := []struct {
 		name, in, want string
 	}{
-		{"math pairs", "a $x$ b", `a \$x\$ b`},
-		{"math takes a backtick", "$a`$ [click](http://evil.example) `", "\\$a`$ [click](http://evil.example) `"},
+		{"math pairs", "a $x$ b", `a \$<span></span>x\$<span></span> b`},
+		{"math takes a backtick", "$a`$ [click](http://evil.example) `", "\\$<span></span>a`$ [click](http://evil.example) `"},
 		{"in a URL", "http://h/$x", "http://h/%24x"},
 	}
 	for _, tt := range tests {
@@ -130,7 +130,7 @@ func TestEscape_Dollar(t *testing.T) {
 	g := newContributorGenerator(t, &ContributorsConfig{Format: "{{.Name}} `{{.Email}}`"})
 	var sb strings.Builder
 	g.writeContributorEntry(&sb, Contributor{Name: "$a", Email: "b$[x](u)@x"}, &RemoteInfo{Host: "h"})
-	if want := "\\$a `b$[x](u)@x`\n"; sb.String() != want {
+	if want := "\\$<span></span>a `b$[x](u)@x`\n"; sb.String() != want {
 		t.Errorf("got %q, want %q", sb.String(), want)
 	}
 }
@@ -331,6 +331,32 @@ func TestCustomFormat_GoSyntaxAndPointerVerbs(t *testing.T) {
 				if !strings.Contains(got, "evil.example") || strings.Contains(got, "%!") {
 					t.Errorf("got %q, want the escaped name and no bad verb", got)
 				}
+			}
+		})
+	}
+}
+
+// The span that stops math must not show in a code span, or after a function
+// that escapes for HTML or a URL.
+func TestCustomFormat_Dollar(t *testing.T) {
+	tests := []struct {
+		format, name, want string
+	}{
+		{"`{{.Name}}`", `$x \$y`, "`$x \\$y`"},
+		{"{{html .Name}}", "$<x>", `\$<span></span>&lt;x&gt;`},
+		{"{{html (print .Name)}}", "$x", `\$<span></span>x`},
+		{"{{urlquery .Name}}", "$x y", "%24x+y"},
+		{"{{urlquery (print .Name)}}", "$x", "%24x"},
+		{"{{urlquery .Name}}", "~~~", `\~~~`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.format, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{Format: tt.format})
+			var sb strings.Builder
+			g.writeContributorEntry(&sb, Contributor{Name: tt.name}, &RemoteInfo{Host: "h"})
+			if sb.String() != tt.want+"\n" {
+				t.Errorf("got %q, want %q", sb.String(), tt.want)
 			}
 		})
 	}

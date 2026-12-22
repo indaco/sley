@@ -10,8 +10,12 @@ import (
 	"text/template"
 )
 
+// GitHub reads "\$" as the start of math. An empty element after it stops that.
+// The backslash is for GitLab.
+const dollar = `\$<span></span>`
+
 var (
-	unescaper = strings.NewReplacer(`\\`, `\`, `\[`, `[`, `\]`, `]`, `\<`, `<`, `\~`, `~`, `\$`, `$`)
+	unescaper = strings.NewReplacer(dollar, `$`, `\\`, `\`, `\[`, `[`, `\]`, `]`, `\<`, `<`, `\~`, `~`, `\$`, `$`)
 
 	// A renderer can treat a bare carriage return as a line end. It then breaks
 	// a code span.
@@ -22,7 +26,7 @@ var (
 )
 
 // escapeMarkdown stops text from git (author names, commit subjects) from adding
-// markdown links, HTML or GitLab "$" math to the changelog. Bare URLs and @mentions stay: authors
+// markdown links, HTML or "$" math to the changelog. Bare URLs and @mentions stay: authors
 // write them on purpose.
 // Code spans stay as they are, because a backslash shows there as a character.
 func escapeMarkdown(s string) string {
@@ -60,7 +64,11 @@ func escapeMarkdown(s string) string {
 			sb.WriteString(s[i:end])
 			i = end
 			continue
-		case '\\', '[', ']', '<', '$':
+		case '$':
+			sb.WriteString(dollar)
+			i++
+			continue
+		case '\\', '[', ']', '<':
 			sb.WriteByte('\\')
 		}
 		sb.WriteByte(s[i])
@@ -137,6 +145,13 @@ var formatFuncs = template.FuncMap{
 	},
 	"js": func(args ...any) string {
 		return escapeMarkdown(template.JSEscaper(unescaper.Replace(fmt.Sprint(args...))))
+	},
+	"html": func(args ...any) string {
+		return escapeMarkdown(template.HTMLEscaper(unescaper.Replace(fmt.Sprint(args...))))
+	},
+	// "~" stays in a query, and "~~~" can open a code block.
+	"urlquery": func(args ...any) string {
+		return escapeMarkdown(template.URLQueryEscaper(unescaper.Replace(fmt.Sprint(args...))))
 	},
 }
 
