@@ -628,7 +628,12 @@ func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames m
 			if isBlank(username, c.Author) {
 				continue
 			}
-			if find, keep := newContributorKeys(c.AuthorEmail, c.Author, username); hasAny(historical, find) {
+			find, keep := newContributorKeys(c.AuthorEmail, c.Author, username)
+			// A shared email alone must not pass "known" on to another username.
+			if username == "" {
+				find = identities("", c.Author, "")
+			}
+			if hasAny(historical, find) {
 				addKeys(historical, keep)
 			}
 		}
@@ -656,9 +661,14 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 
 	var newContributors []NewContributor
 	for _, person := range groupByPerson(commits, g.Usernames) {
-		// Any one of the identities can be in the history.
+		// Any one of the identities can be in the history. With a username, a
+		// commit that has none counts by its name only: the email can be shared.
+		named := slices.ContainsFunc(person, func(c authoredCommit) bool { return c.username != "" })
 		if slices.ContainsFunc(person, func(c authoredCommit) bool {
 			find, _ := newContributorKeys(c.AuthorEmail, c.Author, c.username)
+			if named && c.username == "" {
+				find = identities("", c.Author, "")
+			}
 			return hasAny(historical, find)
 		}) {
 			continue

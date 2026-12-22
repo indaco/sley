@@ -345,6 +345,10 @@ func TestGetNewContributors_SamePerson(t *testing.T) {
 		{"shared email, two handles", "", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
 		{"shared email, other handle in history", "dev@x.com" + s + "alice", []CommitInfo{commit("bob", "dev@x.com")}, 1},
 		{"a name is not a username", "1+renovate[bot]@users.noreply.github.com" + s + "Renovate", []CommitInfo{commit("renovate", "r@x.com")}, 1},
+		{"shared email, no username first", "dev@x.com" + s + "alice", []CommitInfo{commit(noHandleName, "dev@x.com"), commit("bob", "dev@x.com")}, 1},
+		{"shared email, no username last", "dev@x.com" + s + "alice", []CommitInfo{commit("bob", "dev@x.com"), commit(noHandleName, "dev@x.com")}, 1},
+		{"shared email, only no username", "dev@x.com" + s + "alice", []CommitInfo{commit(noHandleName, "dev@x.com")}, 0},
+		{"a known name makes the joined username known", "old@x.com" + s + noHandleName, []CommitInfo{commit(noHandleName, "dev@x.com"), commit("bob", "dev@x.com")}, 0},
 		{"blank author takes no email from a release author", "", []CommitInfo{commit("  ", "x@x.com"), commit("jdoe", "x@x.com")}, 1},
 		{"blank author in the history takes no email", "dev@x.com" + s + "  ", []CommitInfo{commit("bob", "dev@x.com")}, 1},
 		{"blank author takes no email from the history", "dev@x.com" + s + "alice", []CommitInfo{commit("  ", "dev@x.com"), commit("bob", "dev@x.com")}, 1},
@@ -406,6 +410,8 @@ func TestGetContributors_JoinsIdentities(t *testing.T) {
 		{"two people", []CommitInfo{commit("alice", "a@x.com"), commit("bob", "b@x.com")}, 2},
 		{"two people share one address", []CommitInfo{commit("alice", "alice@h.com"), commit("bob", "bob@h.com"), commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
 		{"two usernames with only one address", []CommitInfo{commit("alice", "dev@x.com"), commit("bob", "dev@x.com")}, 2},
+		{"no username joins one username only", []CommitInfo{commit("Doe, Jane", "a@x.com"), commit("Doe, Jane", "b@x.com"), commit("alice", "a@x.com"), commit("bob", "b@x.com")}, 2},
+		{"an empty email joins nothing", []CommitInfo{commit("Doe, Jane", ""), commit("alice", "")}, 2},
 		{"no username does not link two usernames", []CommitInfo{commit("Doe, Jane", "dev@x.com"), commit("alice", "dev@x.com"), commit("bob", "dev@x.com"), commit("bob", "bob@h.com")}, 2},
 	}
 
