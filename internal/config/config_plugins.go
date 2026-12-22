@@ -364,12 +364,15 @@ type ContributorsConfig struct {
 	Enabled bool `yaml:"enabled,omitempty"`
 
 	// Format is a Go template for contributor formatting.
+	// .Username can be empty. Output that needs a missing username
+	// is replaced by the default entry.
 	Format string `yaml:"format,omitempty"`
 
 	// Icon is the icon/emoji for the contributors section header (optional).
 	Icon string `yaml:"icon,omitempty"`
 
 	// ShowName controls whether contributor names are displayed alongside their username link.
+	// A contributor with no username always shows the name.
 	// Default: true. Set to false to show only the username link (e.g., "[@user](...)").
 	ShowName *bool `yaml:"show-name,omitempty"`
 
@@ -379,11 +382,17 @@ type ContributorsConfig struct {
 
 	// NewContributorsFormat is a Go template for new contributor entries.
 	// Available fields: {{.Name}}, {{.Username}}, {{.Host}}, {{.PRNumber}}, {{.CommitHash}}
-	// Default: "* [@{{.Username}}](https://{{.Host}}/{{.Username}}) made their first contribution in [#{{.PRNumber}}](...)"
+	// .Username is empty when no valid username is known. Output that needs
+	// a missing username is replaced by the default entry.
+	// Default: a profile link, or the plain name, then "made their first contribution in [#N](...)".
 	NewContributorsFormat string `yaml:"new-contributors-format,omitempty"`
 
 	// NewContributorsIcon is the icon for the "New Contributors" section header.
 	NewContributorsIcon string `yaml:"new-contributors-icon,omitempty"`
+
+	// Usernames maps a commit email address to a username on the remote host.
+	// The lookup ignores case. It has priority over the other username sources.
+	Usernames map[string]string `yaml:"usernames,omitempty"`
 }
 
 // GetShowName returns the show-name setting with default true.

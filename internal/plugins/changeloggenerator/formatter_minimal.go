@@ -78,7 +78,7 @@ func formatMinimalCommitEntry(c *GroupedCommit) string {
 	fmt.Fprintf(&sb, "[%s] ", typeAbbr)
 
 	// Add description
-	sb.WriteString(c.Description)
+	sb.WriteString(escapeMarkdown(c.Description))
 
 	sb.WriteString("\n")
 	return sb.String()

@@ -2,6 +2,7 @@ package changeloggenerator
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io/fs"
 	"os"
@@ -184,9 +185,9 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 
 // contributorTemplateData holds data for contributor template rendering.
 type contributorTemplateData struct {
-	Name     string
-	Username string
-	Email    string
+	Name     mdText
+	Username any // string, or probeUser
+	Email    mdText
 	Host     string
 }
 
@@ -203,7 +204,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 	// If no host available, fall back to simple format
 	if host == "" {
-		fmt.Fprintf(sb, "- @%s\n", contrib.Username)
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, ""))
 		return
 	}
 
@@ -219,37 +220,55 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 
 	// Parse template once (thread-safe)
 	g.contribTmplOnce.Do(func() {
-		g.cachedContribTmpl, g.contribTmplErr = template.New("contributor").Parse(format)
+		g.cachedContribTmpl, g.contribTmplErr = template.New("contributor").Funcs(formatFuncs).Parse(format)
 	})
 	if g.contribTmplErr != nil {
-		fmt.Fprintf(sb, "- [@%s](https://%s/%s)\n", contrib.Username, host, contrib.Username)
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
 	tmpl := g.cachedContribTmpl
 
 	data := contributorTemplateData{
-		Name:     contrib.Name,
+		Name:     mdText(contrib.Name),
 		Username: contrib.Username,
-		Email:    contrib.Email,
+		Email:    emailText(contrib.Email),
 		Host:     host,
 	}
 
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		// Fallback on execution error
-		fmt.Fprintf(sb, "- [@%s](https://%s/%s)\n", contrib.Username, host, contrib.Username)
+	out, ok := execFormat(tmpl, contrib.Username, func(username any) any {
+		data.Username = username
+		return data
+	})
+	if !ok {
+		fmt.Fprintf(sb, "- %s\n", contributorRef(contrib.Name, contrib.Username, host))
 		return
 	}
 
-	sb.WriteString(buf.String())
+	sb.WriteString(unescapeCodeSpans(out))
 	sb.WriteString("\n")
+}
+
+// execFormat renders a format. It fails on an execution error, and on a format
+// that prints a missing username in any form.
+func execFormat(tmpl *template.Template, username string, data func(username any) any) (string, bool) {
+	var out bytes.Buffer
+	if tmpl.Execute(&out, data(username)) != nil {
+		return "", false
+	}
+	if username == "" {
+		var probe bytes.Buffer
+		if tmpl.Execute(&probe, data(probeUser(""))) != nil || probe.String() != out.String() {
+			return "", false
+		}
+	}
+	return out.String(), true
 }
 
 // newContributorTemplateData holds data for new contributor template rendering.
 type newContributorTemplateData struct {
-	Name       string
-	Username   string
-	Email      string
+	Name       mdText
+	Username   any // string, or probeUser
+	Email      mdText
 	Host       string
 	PRNumber   string
 	CommitHash string
@@ -290,7 +309,7 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 
 	// Parse template once (thread-safe)
 	g.newContribTmplOnce.Do(func() {
-		g.cachedNewContribTmpl, g.newContribTmplErr = template.New("newContributor").Parse(format)
+		g.cachedNewContribTmpl, g.newContribTmplErr = template.New("newContributor").Funcs(formatFuncs).Parse(format)
 	})
 	if g.newContribTmplErr != nil {
 		g.writeNewContributorFallback(sb, nc, remote)
@@ -299,62 +318,78 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	tmpl := g.cachedNewContribTmpl
 
 	data := newContributorTemplateData{
-		Name:       nc.Name,
+		Name:       mdText(nc.Name),
 		Username:   nc.Username,
-		Email:      nc.Email,
+		Email:      emailText(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
 	}
 
-	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
-		// Fallback on execution error
+	out, ok := execFormat(tmpl, nc.Username, func(username any) any {
+		data.Username = username
+		return data
+	})
+	if !ok {
 		g.writeNewContributorFallback(sb, nc, remote)
 		return
 	}
 
-	sb.WriteString(buf.String())
+	sb.WriteString(unescapeCodeSpans(out))
 	sb.WriteString("\n")
 }
 
 // getDefaultNewContributorFormat returns the default template based on remote availability.
 func (g *Generator) getDefaultNewContributorFormat(remote *RemoteInfo) string {
 	if remote != nil {
-		// With remote info, we can link to users, PRs, and commits
-		baseURL := "https://{{.Host}}/" + remote.Owner + "/" + remote.Repo
-		return "* [@{{.Username}}](https://{{.Host}}/{{.Username}}) made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + baseURL + "/pull/{{.PRNumber}}){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + baseURL + "/commit/{{.CommitHash}}){{end}}{{end}}"
+		// The PR and commit are on the remote. {{.Host}} is the host of the
+		// profile, the only one known for a remote with no host.
+		links := *remote
+		links.Host = cmp.Or(remote.Host, "{{.Host}}")
+		prURL := buildPRURL(&links, "{{.PRNumber}}")
+		commitURL := buildCommitURL(&links, "{{.CommitHash}}")
+		return "* {{if .Username}}[@{{.Username}}](https://{{.Host}}/{{.Username}}){{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in [#{{.PRNumber}}](" + prURL + "){{else}}{{if .CommitHash}} in [{{.CommitHash}}](" + commitURL + "){{end}}{{end}}"
 	}
 	// Without remote info, simpler format
-	return "* @{{.Username}} made their first contribution{{if .PRNumber}} in #{{.PRNumber}}{{else}}{{if .CommitHash}} in {{.CommitHash}}{{end}}{{end}}"
+	return "* {{if .Username}}@{{.Username}}{{else}}{{.Name}}{{end}} made their first contribution{{if .PRNumber}} in #{{.PRNumber}}{{else}}{{if .CommitHash}} in {{.CommitHash}}{{end}}{{end}}"
 }
 
 // writeNewContributorFallback writes a simple entry when template fails.
 func (g *Generator) writeNewContributorFallback(sb *strings.Builder, nc *NewContributor, remote *RemoteInfo) {
+	// nc.Host is empty for a username that does not come from a noreply email.
+	// Such an entry gets no profile link here.
+	ref := contributorRef(nc.Name, nc.Username, nc.Host)
+
 	switch {
 	case nc.PRNumber != "":
 		if remote != nil {
 			prURL := buildPRURL(remote, nc.PRNumber)
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution in [#%s](%s)\n",
-				nc.Username, nc.Host, nc.Username, nc.PRNumber, prURL)
+			fmt.Fprintf(sb, "* %s made their first contribution in [#%s](%s)\n", ref, nc.PRNumber, prURL)
 		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution in #%s\n", nc.Username, nc.PRNumber)
+			fmt.Fprintf(sb, "* %s made their first contribution in #%s\n", ref, nc.PRNumber)
 		}
 	case nc.FirstCommit.ShortHash != "":
-		if remote != nil && nc.Host != "" {
+		if remote != nil && remote.Host != "" {
 			commitURL := buildCommitURL(remote, nc.FirstCommit.ShortHash)
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution in [%s](%s)\n",
-				nc.Username, nc.Host, nc.Username, nc.FirstCommit.ShortHash, commitURL)
+			fmt.Fprintf(sb, "* %s made their first contribution in [%s](%s)\n", ref, nc.FirstCommit.ShortHash, commitURL)
 		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution in %s\n", nc.Username, nc.FirstCommit.ShortHash)
+			fmt.Fprintf(sb, "* %s made their first contribution in %s\n", ref, nc.FirstCommit.ShortHash)
 		}
 	default:
-		if remote != nil && nc.Host != "" {
-			fmt.Fprintf(sb, "* [@%s](https://%s/%s) made their first contribution\n",
-				nc.Username, nc.Host, nc.Username)
-		} else {
-			fmt.Fprintf(sb, "* @%s made their first contribution\n", nc.Username)
-		}
+		fmt.Fprintf(sb, "* %s made their first contribution\n", ref)
+	}
+}
+
+// contributorRef returns the profile link, the handle when there is no host,
+// or the plain name when there is no username.
+func contributorRef(name, username, host string) string {
+	switch {
+	case username == "":
+		return escapeMarkdown(name)
+	case host == "":
+		return "@" + username
+	default:
+		return fmt.Sprintf("[@%s](https://%s/%s)", username, host, username)
 	}
 }
 

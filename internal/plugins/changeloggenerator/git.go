@@ -3,10 +3,15 @@ package changeloggenerator
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/git"
 )
 
@@ -18,14 +23,17 @@ const fieldSep = "\x1f"
 // Pre-compiled regexes for URL parsing (compiled once at package init).
 var (
 	// Remote URL formats
+	userInfoRe    = regexp.MustCompile(`//[^/]*@`)
 	sshRemoteRe   = regexp.MustCompile(`git@([^:]+):([^/]+)/([^/]+?)(?:\.git)?$`)
 	httpsRemoteRe = regexp.MustCompile(`https?://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$`)
 	gitRemoteRe   = regexp.MustCompile(`git://([^/]+)/([^/]+)/([^/]+?)(?:\.git)?$`)
 
 	// Noreply email formats for username extraction
-	githubNoreplyRe   = regexp.MustCompile(`(?:\d+\+)?([^@]+)@users\.noreply\.github\.com`)
-	gitlabNoreplyRe   = regexp.MustCompile(`([^@]+)@noreply\.gitlab\.com`)
-	codebergNoreplyRe = regexp.MustCompile(`([^@]+)@noreply\.codeberg\.org`)
+	githubNoreplyRe = regexp.MustCompile(`(?:\d+\+)?([^@]+)@users\.noreply\.github\.com`)
+	gitlabNoreplyRe = regexp.MustCompile(`([^@]+)@noreply\.gitlab\.com`)
+	// GitLab puts the account ID before the username: 123-jdoe.
+	gitlabUsersNoreplyRe = regexp.MustCompile(`(?:\d+-)?([^@]+)@users\.noreply\.gitlab\.com`)
+	codebergNoreplyRe    = regexp.MustCompile(`([^@]+)@noreply\.codeberg\.org`)
 )
 
 // CommitInfo represents a git commit with metadata.
@@ -76,6 +84,8 @@ type GitOps struct {
 	// TagPrefix scopes tag resolution to tags matching this prefix.
 	// Empty means use the latest tag globally.
 	TagPrefix string
+	// Usernames maps lowercase commit emails to usernames.
+	Usernames map[string]string
 }
 
 // NewGitOps creates a new GitOps with default implementations.
@@ -85,7 +95,7 @@ func NewGitOps() *GitOps {
 	g.GetCommitsWithMetaFn = g.getCommitsWithMeta
 	g.GetRemoteInfoFn = g.getRemoteInfo
 	g.GetLatestTagFn = g.getLatestTag
-	g.GetContributorsFn = getContributors // pure function, no exec dependency
+	g.GetContributorsFn = g.getContributors
 	g.GetHistoricalContributorsFn = g.getHistoricalContributors
 	g.GetNewContributorsFn = g.getNewContributors
 	return g
@@ -229,7 +239,65 @@ func (g *GitOps) getRemoteInfo() (*RemoteInfo, error) {
 	}
 
 	url := strings.TrimSpace(string(out))
-	return parseRemoteURL(url)
+	info, err := parseRemoteURL(url)
+	if err != nil || !sshRemoteRe.MatchString(url) || info.Provider != "custom" || !sshAliasRe.MatchString(info.Host) {
+		return info, err
+	}
+	return buildRemoteInfo(g.webHost(info.Host), info.Owner, info.Repo), nil
+}
+
+// sshAliasRe matches a host that can be a name from the SSH config. The first
+// character keeps options away from ssh.
+var sshAliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// webHost returns the web host for the host of an SSH remote. A link with an SSH
+// alias in it does not work in a browser.
+func (g *GitOps) webHost(alias string) string {
+	host := g.resolveSSHAlias(alias)
+	// An address or a local name has no web pages, and it can be private.
+	if _, err := netip.ParseAddr(host); err == nil || !strings.Contains(host, ".") {
+		return alias
+	}
+	// A dotted name can be a real web host that SSH sends to another machine.
+	if strings.Contains(alias, ".") && KnownProviders[host] == "" {
+		return alias
+	}
+	return host
+}
+
+// resolveSSHAlias returns the host that ssh connects to for alias, or alias when
+// ssh cannot tell.
+func (g *GitOps) resolveSSHAlias(alias string) string {
+	var out bytes.Buffer
+	cmd := g.ExecCommandFn("ssh", "-G", alias)
+	cmd.Stdout = &out
+	// A child of "Match exec" can keep the pipe open after ssh stops.
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return alias
+	}
+	timer := time.AfterFunc(sshTimeout, func() { _ = cmd.Process.Kill() })
+	defer timer.Stop()
+	if err := cmd.Wait(); err != nil {
+		return alias
+	}
+	for line := range strings.Lines(out.String()) {
+		host, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname ")
+		if !ok {
+			continue
+		}
+		// These take SSH connections and have no web pages.
+		switch host {
+		case "ssh.github.com":
+			return "github.com"
+		case "altssh.gitlab.com":
+			return "gitlab.com"
+		case "altssh.bitbucket.org", "ssh.bitbucket.org":
+			return "bitbucket.org"
+		}
+		return host
+	}
+	return alias
 }
 
 // parseRemoteURL extracts host, owner and repo from various git URL formats.
@@ -253,11 +321,13 @@ func parseRemoteURL(url string) (*RemoteInfo, error) {
 		return buildRemoteInfo(matches[1], matches[2], matches[3]), nil
 	}
 
-	return nil, fmt.Errorf("could not parse remote URL: %s", url)
+	return nil, fmt.Errorf("could not parse remote URL: %s", userInfoRe.ReplaceAllString(url, "//"))
 }
 
 // buildRemoteInfo creates a RemoteInfo with provider detection.
 func buildRemoteInfo(host, owner, repo string) *RemoteInfo {
+	// A URL can carry a token before "@". It must not get into a link.
+	host = host[strings.LastIndex(host, "@")+1:]
 	provider := "custom"
 	if p, ok := KnownProviders[host]; ok {
 		provider = p
@@ -278,53 +348,155 @@ type Contributor struct {
 	Host     string // The git host for URL generation
 }
 
-// getContributors extracts unique contributors from commits.
-func getContributors(commits []CommitInfo) []Contributor {
-	seen := make(map[string]bool, len(commits))
-	contributors := make([]Contributor, 0, len(commits))
-
-	for _, c := range commits {
-		key := c.AuthorEmail
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-
-		// Extract username from email if it follows known patterns
-		username, host := extractUsername(c.AuthorEmail, c.Author)
-		contributors = append(contributors, Contributor{
-			Name:     c.Author,
-			Username: username,
-			Email:    c.AuthorEmail,
-			Host:     host,
-		})
+// getContributors lists each person once, with the name of the newest commit.
+// A person whose commits all share a key with a listed one is left out, so that
+// an email address gives one entry.
+func (g *GitOps) getContributors(commits []CommitInfo) []Contributor {
+	people := groupByPerson(commits, g.Usernames)
+	contributors := make([]Contributor, 0, len(people))
+	for _, person := range people {
+		contributors = append(contributors, contributorOf(person))
 	}
 
 	return contributors
 }
 
-// extractUsername tries to extract username and host from noreply email addresses.
-// Supports GitHub, GitLab, and other providers.
-func extractUsername(email, authorName string) (username string, host string) {
+type authoredCommit struct {
+	CommitInfo
+	username, host string
+}
+
+// groupByPerson returns the commits of each person, in the order of their newest
+// commit. Commits with one username are one person. Commits with no username join
+// by name or email, then join at most one username that has their email: two
+// usernames never become one person, also when they share an address.
+func groupByPerson(commits []CommitInfo, usernames map[string]string) [][]authoredCommit {
+	var authors []authoredCommit
+	for _, c := range commits {
+		username, host := extractUsername(c.AuthorEmail, c.Author, usernames)
+		if !isBlank(username, c.Author) {
+			authors = append(authors, authoredCommit{c, username, host})
+		}
+	}
+
+	parent := make([]int, len(authors))
+	for i := range parent {
+		parent[i] = i
+	}
+	root := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
+		}
+		return i
+	}
+
+	byKey := make(map[string]int)
+	owner := make(map[string]int) // email to the first commit with a username
+	for i, a := range authors {
+		var keys []string
+		if a.username == "" {
+			keys = identities(a.AuthorEmail, a.Author, "")
+		} else {
+			keys = identities("", "", a.username)
+			if _, ok := owner[strings.ToLower(a.AuthorEmail)]; !ok && a.AuthorEmail != "" {
+				owner[strings.ToLower(a.AuthorEmail)] = i
+			}
+		}
+		for _, key := range keys {
+			if j, ok := byKey[key]; ok {
+				parent[root(i)] = root(j)
+			} else {
+				byKey[key] = i
+			}
+		}
+	}
+
+	join := make(map[int]int) // group with no username to the commit it joins
+	for i, a := range authors {
+		j, ok := owner[strings.ToLower(a.AuthorEmail)]
+		if !ok || a.username != "" {
+			continue
+		}
+		if _, done := join[root(i)]; !done {
+			join[root(i)] = j
+		}
+	}
+	for r, j := range join {
+		parent[r] = root(j)
+	}
+
+	var people [][]authoredCommit
+	index := make(map[int]int)
+	for i, a := range authors {
+		n, ok := index[root(i)]
+		if !ok {
+			n = len(people)
+			index[root(i)] = n
+			people = append(people, nil)
+		}
+		people[n] = append(people[n], a)
+	}
+	return people
+}
+
+// contributorOf describes a person: the name and email of the newest commit, and
+// the newest username.
+func contributorOf(person []authoredCommit) Contributor {
+	c := Contributor{Name: person[0].Author, Email: person[0].AuthorEmail}
+	for _, a := range person {
+		if a.username != "" {
+			c.Username, c.Host = a.username, a.host
+			break
+		}
+	}
+	return c
+}
+
+// extractUsername returns the username and host of a commit author. The sources,
+// in order: the usernames map, a noreply email address, the author name.
+// The username is empty when no source gives a valid one.
+func extractUsername(email, authorName string, usernames map[string]string) (username string, host string) {
+	// An empty host means the host of the remote.
+	if mapped := usernames[strings.ToLower(email)]; config.IsValidUsername(mapped) {
+		return mapped, ""
+	}
+
 	// GitHub noreply format: 12345+username@users.noreply.github.com
 	// or: username@users.noreply.github.com
 	if matches := githubNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "github.com"
+		return noreplyUser(matches[1], "github.com")
 	}
 
 	// GitLab noreply format: username@noreply.gitlab.com
 	if matches := gitlabNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "gitlab.com"
+		return noreplyUser(matches[1], "gitlab.com")
+	}
+
+	if matches := gitlabUsersNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
+		return noreplyUser(matches[1], "gitlab.com")
 	}
 
 	// Codeberg noreply format: username@noreply.codeberg.org
 	if matches := codebergNoreplyRe.FindStringSubmatch(email); len(matches) == 2 {
-		return matches[1], "codeberg.org"
+		return noreplyUser(matches[1], "codeberg.org")
 	}
 
-	// Fall back to using author name converted to lowercase with spaces removed
-	// This is a best-effort guess
-	return strings.ToLower(strings.ReplaceAll(authorName, " ", "")), ""
+	// Guess from the author name. A name such as "Doe, Jane (ACME)" gives no
+	// handle: a wrong one makes a link to a profile that cannot exist.
+	if guess := strings.ToLower(strings.ReplaceAll(authorName, " ", "")); config.IsValidUsername(guess) {
+		return guess, ""
+	}
+
+	return "", ""
+}
+
+// noreplyUser rejects a noreply name that is not a handle, such as
+// "dependabot[bot]". The author name is not used then: it can be another account.
+func noreplyUser(name, host string) (username, userHost string) {
+	if !config.IsValidUsername(name) {
+		return "", ""
+	}
+	return name, host
 }
 
 // NewContributor represents a first-time contributor with their first contribution details.
@@ -334,7 +506,71 @@ type NewContributor struct {
 	PRNumber    string     // PR number if available (extracted from commit message)
 }
 
-// getHistoricalContributors returns all unique contributor usernames before a given ref.
+// isBlank reports whether there is nothing to print for an author. Such a commit
+// gives no keys: its email can belong to a real contributor.
+func isBlank(username, name string) bool {
+	return username == "" && strings.TrimSpace(name) == ""
+}
+
+// identities returns the keys of one commit author, because people change their
+// email or their name. Without a username the name is a key: two people with one
+// such name then count as one, which is better than a "new contributor" on each
+// new email.
+func identities(email, name, username string) []string {
+	var ids []string
+	if email != "" {
+		ids = append(ids, strings.ToLower(email))
+	}
+	if username != "" {
+		ids = append(ids, strings.ToLower(username))
+	} else if name = strings.TrimSpace(name); name != "" {
+		// A username cannot contain ":".
+		ids = append(ids, "name:"+strings.ToLower(name))
+	}
+	return ids
+}
+
+// newContributorKeys returns the keys to look for and the keys to keep for one
+// commit author. In the New Contributors section an email alone joins two authors
+// only when one of them has no username, because two people can share one
+// address.
+func newContributorKeys(email, name, username string) (find, keep []string) {
+	email = strings.ToLower(email)
+	if username == "" {
+		keep = identities("", name, "")
+		find = slices.Clone(keep)
+		if email != "" {
+			find = append(find, "any:"+email)
+			keep = append(keep, "any:"+email, "anon:"+email)
+		}
+		return find, keep
+	}
+
+	keep = identities("", "", username)
+	find = slices.Clone(keep)
+	if email != "" {
+		find = append(find, "anon:"+email)
+		keep = append(keep, "any:"+email)
+	}
+	return find, keep
+}
+
+// hasAny reports whether seen holds one of the keys.
+func hasAny(seen map[string]struct{}, keys []string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		_, ok := seen[key]
+		return ok
+	})
+}
+
+// addKeys adds keys to seen.
+func addKeys(seen map[string]struct{}, keys []string) {
+	for _, key := range keys {
+		seen[key] = struct{}{}
+	}
+}
+
+// getHistoricalContributors returns the keys of all contributors before a given ref.
 // This is used to determine if a contributor is new (first-time) in this release.
 func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{}, error) {
 	if beforeRef == "" {
@@ -358,7 +594,7 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 		return nil, fmt.Errorf("git log failed: %w", err)
 	}
 
-	usernames := make(map[string]struct{})
+	keys := make(map[string]struct{})
 	for line := range strings.SplitSeq(strings.TrimSpace(string(output)), "\n") {
 		if line == "" {
 			continue
@@ -368,17 +604,45 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 			continue
 		}
 		email, authorName := parts[0], parts[1]
-		username, _ := extractUsername(email, authorName)
-		if username != "" {
-			usernames[username] = struct{}{}
+		username, _ := extractUsername(email, authorName, g.Usernames)
+		if isBlank(username, authorName) {
+			continue
 		}
+		_, keep := newContributorKeys(email, authorName, username)
+		addKeys(keys, keep)
 	}
 
-	return usernames, nil
+	return keys, nil
 }
 
 // prNumberExtractRe extracts PR number from commit messages like "(#123)" or "Merge pull request #123".
 var prNumberExtractRe = regexp.MustCompile(`#(\d+)`)
+
+// markKnown adds to historical the keys of each release author who is in it.
+// An author with no username is found by name, or by an email that such an author
+// used: an email of a username alone can be shared.
+// It repeats until nothing changes, so that the commit order has no effect.
+func markKnown(historical map[string]struct{}, commits []CommitInfo, usernames map[string]string) {
+	for size := -1; size != len(historical); {
+		size = len(historical)
+		for _, c := range commits {
+			username, _ := extractUsername(c.AuthorEmail, c.Author, usernames)
+			if isBlank(username, c.Author) {
+				continue
+			}
+			find, keep := newContributorKeys(c.AuthorEmail, c.Author, username)
+			if username == "" {
+				find = identities("", c.Author, "")
+				if c.AuthorEmail != "" {
+					find = append(find, "anon:"+strings.ToLower(c.AuthorEmail))
+				}
+			}
+			if hasAny(historical, find) {
+				addKeys(historical, keep)
+			}
+		}
+	}
+}
 
 // getNewContributors identifies first-time contributors in a set of commits.
 // It checks if the contributor has any commits before previousVersion.
@@ -391,43 +655,40 @@ func (g *GitOps) getNewContributors(commits []CommitInfo, previousVersion string
 		}
 	}
 
-	// Get historical contributor usernames (before this release)
-	historicalUsernames, err := g.GetHistoricalContributorsFn(previousVersion)
+	// Get historical contributors (before this release)
+	historical, err := g.GetHistoricalContributorsFn(previousVersion)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get historical contributors: %w", err)
 	}
 
-	// Track which usernames we've already processed in this release
-	seenInRelease := make(map[string]bool, len(commits))
-	var newContributors []NewContributor
+	markKnown(historical, commits, g.Usernames)
 
-	for _, commit := range commits {
-		username, host := extractUsername(commit.AuthorEmail, commit.Author)
-		if username == "" || seenInRelease[username] {
+	var newContributors []NewContributor
+	for _, person := range groupByPerson(commits, g.Usernames) {
+		// Any one of the identities can be in the history. With a username, a
+		// commit that has none counts by its name only: the email can be shared.
+		named := slices.ContainsFunc(person, func(c authoredCommit) bool { return c.username != "" })
+		if slices.ContainsFunc(person, func(c authoredCommit) bool {
+			find, _ := newContributorKeys(c.AuthorEmail, c.Author, c.username)
+			if named && c.username == "" {
+				find = identities("", c.Author, "")
+			}
+			return hasAny(historical, find)
+		}) {
 			continue
 		}
-		seenInRelease[username] = true
 
-		// Check if this is a new contributor (not in historical set)
-		if _, existed := historicalUsernames[username]; !existed {
-			// Extract PR number from commit subject
-			prNumber := ""
-			if matches := prNumberExtractRe.FindStringSubmatch(commit.Subject); len(matches) == 2 {
-				prNumber = matches[1]
-			}
-
-			newContributors = append(newContributors, NewContributor{
-				Contributor: Contributor{
-					Name:     commit.Author,
-					Username: username,
-					Email:    commit.AuthorEmail,
-					Host:     host,
-				},
-				FirstCommit: commit,
-				PRNumber:    prNumber,
-			})
+		// The commits are newest first, so the last one is the first contribution.
+		first := person[len(person)-1].CommitInfo
+		nc := NewContributor{Contributor: contributorOf(person), FirstCommit: first}
+		if matches := prNumberExtractRe.FindStringSubmatch(first.Subject); len(matches) == 2 {
+			nc.PRNumber = matches[1]
 		}
+		newContributors = append(newContributors, nc)
 	}
 
 	return newContributors, nil
 }
+
+// sshTimeout bounds "ssh -G", which can run commands from the SSH config.
+var sshTimeout = core.TimeoutShort

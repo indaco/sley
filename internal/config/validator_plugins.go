@@ -3,7 +3,9 @@ package config
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -300,8 +302,35 @@ func (v *Validator) validateChangelogGeneratorConfig() {
 		v.validateRegex("Plugin: changelog-generator", fmt.Sprintf("Exclude pattern %d", i+1), pattern)
 	}
 
+	if cfg.Contributors != nil {
+		v.validateUsernames(cfg.Contributors.Usernames)
+	}
+
 	v.addValidation("Plugin: changelog-generator", true,
 		fmt.Sprintf("Mode: %s, Format: %s", cfg.GetMode(), cfg.GetFormat()), false)
+}
+
+// validateUsernames validates the email-to-username map of the contributors section.
+func (v *Validator) validateUsernames(usernames map[string]string) {
+	fail := func(format string, args ...any) {
+		v.addValidation("Plugin: changelog-generator", false, fmt.Sprintf(format, args...), false)
+	}
+
+	seen := make(map[string]string, len(usernames))
+	// Sorted order keeps the output stable.
+	for _, email := range slices.Sorted(maps.Keys(usernames)) {
+		if !strings.Contains(email, "@") {
+			fail("usernames: key %q is not an email address", email)
+		}
+		if name := usernames[email]; !IsValidUsername(name) {
+			fail("usernames: %q for %q is not a valid username", name, email)
+		}
+		lower := strings.ToLower(email)
+		if other, ok := seen[lower]; ok {
+			fail("usernames: keys %q and %q differ only in case", other, email)
+		}
+		seen[lower] = email
+	}
 }
 
 // validateRepositoryConfig validates repository configuration for changelog generator.
