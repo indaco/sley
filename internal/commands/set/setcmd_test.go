@@ -38,7 +38,6 @@ func TestCLI_SetVersionCommandVariants(t *testing.T) {
 		{"meta flag overrides argument", []string{"sley", "set", "1.2.3-rc.1+7", "--meta", "9"}, "1.2.3-rc.1+9"},
 		{"both flags override argument", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1", "--meta", "9"}, "1.2.3-beta.1+9"},
 		{"empty flags clear argument parts", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "", "--meta", ""}, "1.2.3"},
-		{"flags do not carry over to the next run", []string{"sley", "set", "1.2.3-rc.1+7"}, "1.2.3-rc.1+7"},
 	}
 
 	for _, tt := range tests {
@@ -50,6 +49,14 @@ func TestCLI_SetVersionCommandVariants(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("flags do not carry over to the next run", func(t *testing.T) {
+		testutils.RunCLITest(t, appCli, []string{"sley", "set", "1.2.3", "--pre", "beta.1", "--meta", "9"}, tmpDir)
+		testutils.RunCLITest(t, appCli, []string{"sley", "set", "1.2.3-rc.1+7"}, tmpDir)
+		if got, want := testutils.ReadTempVersionFile(t, tmpDir), "1.2.3-rc.1+7"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
 }
 
 func TestCLI_SetVersionCommand_InvalidFormat(t *testing.T) {
@@ -323,6 +330,38 @@ func TestCLI_SetVersionCommand_MultiModule_FullVersionArgument(t *testing.T) {
 	}
 }
 
+func TestCLI_SetVersionCommand_UnreadableResult(t *testing.T) {
+	long := strings.Repeat("a", 70)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"pre flag adds a second build", []string{"sley", "set", "1.2.3+7", "--pre", "rc.1+9"}},
+		{"pre flag and kept build", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1+9"}},
+		{"parts exceed the maximum length", []string{"sley", "set", "1.2.3+" + long, "--pre", long}},
+		{"pre flag has an invalid character", []string{"sley", "set", "1.2.3", "--pre", "rc_1"}},
+		{"meta flag has a space", []string{"sley", "set", "1.2.3", "--meta", "a b"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			testutils.WriteTempVersionFile(t, tmpDir, "0.1.0")
+			cfg := &config.Config{Path: filepath.Join(tmpDir, ".version")}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg)})
+
+			err := appCli.Run(context.Background(), tt.args)
+			if err == nil || !strings.Contains(err.Error(), "invalid version") {
+				t.Errorf("got error %v, want an invalid version error", err)
+			}
+			if got := testutils.ReadTempVersionFile(t, tmpDir); got != "0.1.0" {
+				t.Errorf("got %q, want the old version %q", got, "0.1.0")
+			}
+		})
+	}
+}
+
 func TestRun_HelpDescribesVersionPartFlags(t *testing.T) {
 	cmd := Run(&config.Config{})
 
@@ -337,8 +376,10 @@ func TestRun_HelpDescribesVersionPartFlags(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"pre", "meta"} {
-		if want := "overrides"; !strings.Contains(usage[name], want) {
-			t.Errorf("--%s: got usage %q, want it to contain %q", name, usage[name], want)
+		for _, want := range []string{"version argument", `""`} {
+			if !strings.Contains(usage[name], want) {
+				t.Errorf("--%s: got usage %q, want it to contain %q", name, usage[name], want)
+			}
 		}
 	}
 }

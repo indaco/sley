@@ -20,11 +20,11 @@ func Run(cfg *config.Config) *cli.Command {
 	cmdFlags := []cli.Flag{
 		&cli.StringFlag{
 			Name:  "pre",
-			Usage: "Pre-release label; overrides the one in the version argument",
+			Usage: `Pre-release label; overrides the one in the version argument ("" removes it)`,
 		},
 		&cli.StringFlag{
 			Name:  "meta",
-			Usage: "Build metadata; overrides the one in the version argument",
+			Usage: `Build metadata; overrides the one in the version argument ("" removes it)`,
 		},
 	}
 	cmdFlags = append(cmdFlags, cliflags.MultiModuleFlags()...)
@@ -61,6 +61,10 @@ func runSetCmd(ctx context.Context, cmd *cli.Command, cfg *config.Config) error 
 	}
 	if cmd.IsSet("meta") {
 		version.Build = cmd.String("meta")
+	}
+	// A flag value can make the result unreadable, so parse it before the write.
+	if _, err := semver.ParseVersion(version.String()); err != nil {
+		return fmt.Errorf("invalid version: %w", err)
 	}
 
 	// Get execution context to determine single vs multi-module mode
