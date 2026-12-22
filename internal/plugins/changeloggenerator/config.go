@@ -128,6 +128,7 @@ type ContributorsConfig struct {
 	NewContributorsFormat string
 	NewContributorsIcon   string
 	Usernames             map[string]string // keys are lowercase emails
+	Exclude               []string
 }
 
 // DefaultConfig returns the default changelog generator configuration.
@@ -289,6 +290,7 @@ func convertContributorsConfig(cfg *config.ChangelogGeneratorConfig) *Contributo
 		NewContributorsFormat: cfg.Contributors.NewContributorsFormat,
 		NewContributorsIcon:   cfg.Contributors.NewContributorsIcon,
 		Usernames:             lowercaseKeys(cfg.Contributors.Usernames),
+		Exclude:               cfg.Contributors.Exclude,
 	}
 
 	applyDefaultContributorFormat(contrib)

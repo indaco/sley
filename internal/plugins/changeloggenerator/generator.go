@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -144,9 +145,11 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 	content := g.formatter.FormatChangelog(version, previousVersion, grouped, sortedKeys, remote)
 	sb.WriteString(content)
 
+	credited := g.creditedCommits(commits)
+
 	// New Contributors section (before Full Changelog link)
 	if g.config.Contributors != nil && g.config.Contributors.Enabled && g.config.Contributors.ShowNewContributors {
-		newContributors, err := g.gitOps.GetNewContributorsFn(commits, previousVersion)
+		newContributors, err := g.gitOps.GetNewContributorsFn(credited, previousVersion)
 		if err == nil && len(newContributors) > 0 {
 			g.writeNewContributorsSection(&sb, newContributors, remote)
 		}
@@ -162,7 +165,7 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 
 	// Contributors section (applies to both formats)
 	if g.config.Contributors != nil && g.config.Contributors.Enabled {
-		contributors := g.gitOps.GetContributorsFn(commits)
+		contributors := g.gitOps.GetContributorsFn(credited)
 		if len(contributors) > 0 {
 			if g.config.Contributors.Icon != "" {
 				fmt.Fprintf(&sb, "### %s Contributors\n\n", g.config.Contributors.Icon)
@@ -181,6 +184,27 @@ func (g *Generator) GenerateVersionChangelogWithResult(version, previousVersion 
 		SkippedNonConventional: groupResult.SkippedNonConventional,
 		HasEntries:             len(grouped) > 0,
 	}
+}
+
+// creditedCommits returns the commits whose authors the contributor sections
+// can list.
+func (g *Generator) creditedCommits(commits []CommitInfo) []CommitInfo {
+	contrib := g.config.Contributors
+	if contrib == nil || len(contrib.Exclude) == 0 {
+		return commits
+	}
+	return slices.DeleteFunc(slices.Clone(commits), func(c CommitInfo) bool {
+		username, _ := extractUsername(c.AuthorEmail, c.Author, contrib.Usernames)
+		author := []string{strings.ToLower(c.Author), strings.ToLower(c.AuthorEmail), strings.ToLower(username)}
+		return slices.ContainsFunc(contrib.Exclude, func(entry string) bool {
+			// Each string contains "", so a blank entry would exclude all authors.
+			if strings.TrimSpace(entry) == "" {
+				return false
+			}
+			entry = strings.ToLower(entry)
+			return slices.ContainsFunc(author, func(value string) bool { return strings.Contains(value, entry) })
+		})
+	})
 }
 
 // contributorTemplateData holds data for contributor template rendering.

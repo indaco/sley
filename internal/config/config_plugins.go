@@ -393,6 +393,11 @@ type ContributorsConfig struct {
 	// Usernames maps a commit email address to a username on the remote host.
 	// The lookup ignores case. It has priority over the other username sources.
 	Usernames map[string]string `yaml:"usernames,omitempty"`
+
+	// Exclude lists authors to leave out of the contributor sections. Their
+	// commits stay in the changelog. An entry is text, not a regex, that the
+	// author name, email or username contains. The match ignores case.
+	Exclude []string `yaml:"exclude,omitempty"`
 }
 
 // GetShowName returns the show-name setting with default true.

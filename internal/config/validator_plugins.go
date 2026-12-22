@@ -304,6 +304,7 @@ func (v *Validator) validateChangelogGeneratorConfig() {
 
 	if cfg.Contributors != nil {
 		v.validateUsernames(cfg.Contributors.Usernames)
+		v.validateContributorExclude(cfg.Contributors.Exclude)
 	}
 
 	v.addValidation("Plugin: changelog-generator", true,
@@ -330,6 +331,16 @@ func (v *Validator) validateUsernames(usernames map[string]string) {
 			fail("usernames: keys %q and %q differ only in case", other, email)
 		}
 		seen[lower] = email
+	}
+}
+
+// validateContributorExclude reports blank entries, which match no author.
+func (v *Validator) validateContributorExclude(entries []string) {
+	for i, entry := range entries {
+		if strings.TrimSpace(entry) == "" {
+			v.addValidation("Plugin: changelog-generator", false,
+				fmt.Sprintf("contributors exclude: entry %d is blank", i+1), false)
+		}
 	}
 }
 
