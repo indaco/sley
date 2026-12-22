@@ -20,11 +20,11 @@ func Run(cfg *config.Config) *cli.Command {
 	cmdFlags := []cli.Flag{
 		&cli.StringFlag{
 			Name:  "pre",
-			Usage: "Optional pre-release label",
+			Usage: "Pre-release label; overrides the one in the version argument",
 		},
 		&cli.StringFlag{
 			Name:  "meta",
-			Usage: "Optional build metadata",
+			Usage: "Build metadata; overrides the one in the version argument",
 		},
 	}
 	cmdFlags = append(cmdFlags, cliflags.MultiModuleFlags()...)
@@ -32,7 +32,7 @@ func Run(cfg *config.Config) *cli.Command {
 	return &cli.Command{
 		Name:      "set",
 		Usage:     "Set the version manually",
-		UsageText: "sley set <version> [--pre label] [--all] [--module name]",
+		UsageText: "sley set <version> [--pre label] [--meta data] [--all] [--module name]",
 		Flags:     cmdFlags,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return runSetCmd(ctx, cmd, cfg)
@@ -48,16 +48,20 @@ func runSetCmd(ctx context.Context, cmd *cli.Command, cfg *config.Config) error 
 	}
 
 	raw := args.Get(0)
-	pre := cmd.String("pre")
-	meta := cmd.String("meta")
 
 	// Parse and validate the version first
 	version, err := semver.ParseVersion(raw)
 	if err != nil {
 		return fmt.Errorf("invalid version: %w", err)
 	}
-	version.PreRelease = pre
-	version.Build = meta
+
+	// An unset flag keeps the part from the argument. An empty flag clears it.
+	if cmd.IsSet("pre") {
+		version.PreRelease = cmd.String("pre")
+	}
+	if cmd.IsSet("meta") {
+		version.Build = cmd.String("meta")
+	}
 
 	// Get execution context to determine single vs multi-module mode
 	execCtx, err := clix.GetExecutionContext(ctx, cmd, cfg)
