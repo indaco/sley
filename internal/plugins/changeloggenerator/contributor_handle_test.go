@@ -160,7 +160,7 @@ func TestGetNewContributors_NoUsername(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGitOps()
 			g.ExecCommandFn = fakeExecCommand
-			const key = "git log --format=%ae\x1f%an v1.0.0"
+			const key = "git log --format=%ae\x1f%an --end-of-options v1.0.0"
 			fakeGitCommands[key] = strings.Join(tt.history, "\n")
 			t.Cleanup(func() { delete(fakeGitCommands, key) })
 
@@ -361,7 +361,7 @@ func TestGetNewContributors_SamePerson(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGitOps()
 			g.ExecCommandFn = fakeExecCommand
-			const key = "git log --format=%ae\x1f%an v1.0.0"
+			const key = "git log --format=%ae\x1f%an --end-of-options v1.0.0"
 			fakeGitCommands[key] = tt.history
 			t.Cleanup(func() { delete(fakeGitCommands, key) })
 

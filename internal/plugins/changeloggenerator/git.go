@@ -126,7 +126,8 @@ func (g *GitOps) getCommitsWithMeta(since, until string) ([]CommitInfo, error) {
 
 	revRange := since + ".." + until
 	format := "%H" + fieldSep + "%h" + fieldSep + "%s" + fieldSep + "%an" + fieldSep + "%ae"
-	args := []string{"log", "--pretty=format:" + format, revRange}
+	// A tag name can start with "-", so end the options before the revision.
+	args := []string{"log", "--pretty=format:" + format, "--end-of-options", revRange}
 	// Scope to module path if set (only commits touching this directory)
 	if g.ModulePath != "" {
 		args = append(args, "--", g.ModulePath)
@@ -579,7 +580,7 @@ func (g *GitOps) getHistoricalContributors(beforeRef string) (map[string]struct{
 
 	// git log --format="%ae|%an" beforeRef
 	// Returns all author emails and names from the beginning of history up to beforeRef
-	cmd := g.ExecCommandFn("git", "log", "--format=%ae"+fieldSep+"%an", beforeRef)
+	cmd := g.ExecCommandFn("git", "log", "--format=%ae"+fieldSep+"%an", "--end-of-options", beforeRef)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
