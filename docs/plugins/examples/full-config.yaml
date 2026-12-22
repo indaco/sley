@@ -87,6 +87,8 @@ plugins:
     contributors:
       enabled: true
       show-new-contributors: true
+      # exclude:
+      #   - "[bot]" # leave bots out of the contributor sections
 
   # Tag Manager
   tag-manager:

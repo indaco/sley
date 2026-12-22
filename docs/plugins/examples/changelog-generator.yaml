@@ -49,5 +49,10 @@ plugins:
       #   jane.doe@example.com: jdoe
       # icon: "heart"
       show-new-contributors: true
+      # Authors to leave out of the contributor sections. Their commits stay.
+      # Text, not a regex, matched in name, email or username. Case is ignored.
+      # exclude:
+      #   - "[bot]"
+      #   - "renovate"
       # new-contributors-format: "- {{.Name}}"
       # new-contributors-icon: "tada"
