@@ -2,7 +2,9 @@ package changeloggenerator
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/template"
@@ -73,27 +75,46 @@ func escapeName(s string) string {
 	return escapeMarkdown(strings.ReplaceAll(s, "`", "'"))
 }
 
+// plainAddress matches an email that cannot make an HTML tag or an autolink
+// after a "<".
+// Spaces and control characters are out: a renderer can read "\v" as the space
+// before a tag attribute, and "\s" does not match it.
+var plainAddress = regexp.MustCompile(`^[^\x00-\x20\x7f@:<>"!?/][^\x00-\x20\x7f@:<>"]*@[^\x00-\x20\x7f@:<>"]+$`)
+
+// emailText is the email that a format can print. Other text prints as nothing.
+func emailText(s string) mdText {
+	if !plainAddress.MatchString(s) {
+		return ""
+	}
+	return mdText(s)
+}
+
 // mdText is a name or email in a format template. A condition compares the raw
 // value, and only the printed text is escaped.
 type mdText string
+
+// quotes reports whether the verb puts the value in quotes: "%q" and "%#v".
+func quotes(f fmt.State, verb rune) bool {
+	return verb == 'q' || (verb == 'v' && f.Flag('#'))
+}
 
 // Format quotes before it escapes. The other order doubles the backslash of an
 // escape, and the link is live again.
 func (s mdText) Format(f fmt.State, verb rune) {
 	v := string(s)
-	if verb == 'q' {
+	if quotes(f, verb) {
 		v, verb = strconv.Quote(v), 's'
 	}
 	fmt.Fprintf(f, fmt.FormatString(f, verb), escapeName(v))
 }
 
-// printed is a string that "print" already escaped. Only %q changes it, for the
-// same reason as in mdText.
+// printed is a string that "print" already escaped. Only quoting changes it, for
+// the same reason as in mdText.
 type printed string
 
 func (s printed) Format(f fmt.State, verb rune) {
 	v := string(s)
-	if verb == 'q' {
+	if quotes(f, verb) {
 		v, verb = escapeMarkdown(strconv.Quote(unescaper.Replace(v))), 's'
 	}
 	fmt.Fprintf(f, fmt.FormatString(f, verb), v)
@@ -101,13 +122,18 @@ func (s printed) Format(f fmt.State, verb rune) {
 
 // formatFuncs replaces the functions that can add a backslash before an escape.
 var formatFuncs = template.FuncMap{
-	"printf": func(format string, args ...any) string {
+	"printf": func(format string, args ...any) (string, error) {
 		for i, a := range args {
 			if s, ok := a.(string); ok {
 				args[i] = printed(s)
 			}
 		}
-		return fmt.Sprintf(format, args...)
+		out := fmt.Sprintf(format, args...)
+		// "%p" and "%w" skip Format and print the raw value.
+		if strings.Contains(out, "%!p(") || strings.Contains(out, "%!w(") {
+			return "", errors.New(`printf: "%p" and "%w" are not supported`)
+		}
+		return out, nil
 	},
 	"js": func(args ...any) string {
 		return escapeMarkdown(template.JSEscaper(unescaper.Replace(fmt.Sprint(args...))))

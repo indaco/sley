@@ -86,7 +86,7 @@ func TestCustomFormat_NoLiveLink(t *testing.T) {
 
 // A lost backtick pair must not free an escaped value.
 func TestCustomFormat_UnescapeFailsClosed(t *testing.T) {
-	person := Contributor{Name: "[x](http://evil.example)", Username: "u", Email: "a b"}
+	person := Contributor{Name: "[x](http://evil.example)", Username: "u", Email: "a@b"}
 	const rest = " `{{.Host}}`"
 
 	tests := []struct {
@@ -129,8 +129,8 @@ func TestEscape_Dollar(t *testing.T) {
 
 	g := newContributorGenerator(t, &ContributorsConfig{Format: "{{.Name}} `{{.Email}}`"})
 	var sb strings.Builder
-	g.writeContributorEntry(&sb, Contributor{Name: "$a", Email: "b$[x](u)"}, &RemoteInfo{Host: "h"})
-	if want := "\\$a `b$[x](u)`\n"; sb.String() != want {
+	g.writeContributorEntry(&sb, Contributor{Name: "$a", Email: "b$[x](u)@x"}, &RemoteInfo{Host: "h"})
+	if want := "\\$a `b$[x](u)@x`\n"; sb.String() != want {
 		t.Errorf("got %q, want %q", sb.String(), want)
 	}
 }
@@ -250,5 +250,88 @@ func TestParseRemoteURL_Credentials(t *testing.T) {
 	_, err := parseRemoteURL("https://x:SECRET@gitlab.com/group/sub/app")
 	if err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Errorf("got %v, want an error without the credentials", err)
+	}
+}
+
+// A tag or autolink starts at the "<" that a format puts before an email.
+func TestCustomFormat_EmailInAngleBrackets(t *testing.T) {
+	tests := []struct {
+		email, want string
+	}{
+		{"script", "<>"},
+		{"a href=x@y", "<>"},
+		{"a\tb@y", "<>"},
+		{"a\vhref=x@y", "<>"},
+		{"a@y\vb", "<>"},
+		{"a\x00b@y", "<>"},
+		{"a\x7fb@y", "<>"},
+		{"b>x@y", "<>"},
+		{"a@y><img", "<>"},
+		{"a<b@y", "<>"},
+		{`a"b@y`, "<>"},
+		{"javascript:x@y", "<>"},
+		{"a@y:1", "<>"},
+		{"!x@y", "<>"},
+		{"?x@y?", "<>"},
+		{"/x@y", "<>"},
+		{"", "<>"},
+		{"root@host.(none)", "<root@host.(none)>"},
+		{"_a.b@x.com", "<_a.b@x.com>"},
+		{"123+u@users.noreply.github.com", "<123+u@users.noreply.github.com>"},
+		{"49699333+dependabot[bot]@users.noreply.github.com", `<49699333+dependabot\[bot\]@users.noreply.github.com>`},
+	}
+
+	const format = "<{{.Email}}>"
+	g := newContributorGenerator(t, &ContributorsConfig{Format: format, NewContributorsFormat: format})
+	for _, tt := range tests {
+		t.Run(tt.email, func(t *testing.T) {
+			person := Contributor{Name: "n", Email: tt.email}
+			var old, first strings.Builder
+			g.writeContributorEntry(&old, person, &RemoteInfo{Host: "h"})
+			g.writeNewContributorEntry(&first, &NewContributor{Contributor: person}, nil)
+			for _, got := range []string{old.String(), first.String()} {
+				if got != tt.want+"\n" {
+					t.Errorf("got %q, want %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// "%#v" quotes like "%q". "%p" and "%w" print the raw value, so they get the
+// default entry.
+func TestCustomFormat_GoSyntaxAndPointerVerbs(t *testing.T) {
+	for _, format := range []string{
+		`{{printf "%#v" .Name}}`,
+		`{{.Name | printf "%#v"}}`,
+		`{{printf "%#v" (print .Name)}}`,
+		`{{printf "%#v" .}}`,
+		`{{printf "%p" .Name}}`,
+		`{{.Name | print | printf "%p"}}`,
+		`{{printf "%-8p" .}}`,
+		`{{printf "%w" .Name}}`,
+		`{{.Name | print | printf "%w"}}`,
+		`{{printf "%w" .}}`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			g := newContributorGenerator(t, &ContributorsConfig{Format: format, NewContributorsFormat: format})
+			person := Contributor{Name: "[x](http://evil.example)", Host: "github.com"}
+
+			var entry, first strings.Builder
+			g.writeContributorEntry(&entry, person, nil)
+			g.writeNewContributorEntry(&first, &NewContributor{Contributor: person}, nil)
+
+			for _, got := range []string{entry.String(), first.String()} {
+				for i := range got {
+					n := i - len(strings.TrimRight(got[:i], `\`))
+					if got[i] == '[' && n%2 == 0 {
+						t.Errorf("live bracket at %d in %q", i, got)
+					}
+				}
+				if !strings.Contains(got, "evil.example") || strings.Contains(got, "%!") {
+					t.Errorf("got %q, want the escaped name and no bad verb", got)
+				}
+			}
+		})
 	}
 }

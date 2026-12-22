@@ -231,7 +231,7 @@ func (g *Generator) writeContributorEntry(sb *strings.Builder, contrib Contribut
 	data := contributorTemplateData{
 		Name:     mdText(contrib.Name),
 		Username: contrib.Username,
-		Email:    mdText(contrib.Email),
+		Email:    emailText(contrib.Email),
 		Host:     host,
 	}
 
@@ -320,7 +320,7 @@ func (g *Generator) writeNewContributorEntry(sb *strings.Builder, nc *NewContrib
 	data := newContributorTemplateData{
 		Name:       mdText(nc.Name),
 		Username:   nc.Username,
-		Email:      mdText(nc.Email),
+		Email:      emailText(nc.Email),
 		Host:       host,
 		PRNumber:   nc.PRNumber,
 		CommitHash: nc.FirstCommit.ShortHash,
