@@ -334,14 +334,15 @@ func TestCLI_SetVersionCommand_UnreadableResult(t *testing.T) {
 	long := strings.Repeat("a", 70)
 
 	tests := []struct {
-		name string
-		args []string
+		name   string
+		args   []string
+		result string // the rejected version, which the error must name
 	}{
-		{"pre flag adds a second build", []string{"sley", "set", "1.2.3+7", "--pre", "rc.1+9"}},
-		{"pre flag and kept build", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1+9"}},
-		{"parts exceed the maximum length", []string{"sley", "set", "1.2.3+" + long, "--pre", long}},
-		{"pre flag has an invalid character", []string{"sley", "set", "1.2.3", "--pre", "rc_1"}},
-		{"meta flag has a space", []string{"sley", "set", "1.2.3", "--meta", "a b"}},
+		{"pre flag adds a second build", []string{"sley", "set", "1.2.3+7", "--pre", "rc.1+9"}, "1.2.3-rc.1+9+7"},
+		{"pre flag and kept build", []string{"sley", "set", "1.2.3-rc.1+7", "--pre", "beta.1+9"}, "1.2.3-beta.1+9+7"},
+		{"parts exceed the maximum length", []string{"sley", "set", "1.2.3+" + long, "--pre", long}, "1.2.3-" + long + "+" + long},
+		{"pre flag has an invalid character", []string{"sley", "set", "1.2.3", "--pre", "rc_1"}, "1.2.3-rc_1"},
+		{"meta flag has a space", []string{"sley", "set", "1.2.3", "--meta", "a b"}, "1.2.3+a b"},
 	}
 
 	for _, tt := range tests {
@@ -352,13 +353,67 @@ func TestCLI_SetVersionCommand_UnreadableResult(t *testing.T) {
 			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg)})
 
 			err := appCli.Run(context.Background(), tt.args)
-			if err == nil || !strings.Contains(err.Error(), "invalid version") {
-				t.Errorf("got error %v, want an invalid version error", err)
+			want := fmt.Sprintf("invalid version %q", tt.result)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("got error %v, want it to contain %q", err, want)
 			}
 			if got := testutils.ReadTempVersionFile(t, tmpDir); got != "0.1.0" {
 				t.Errorf("got %q, want the old version %q", got, "0.1.0")
 			}
 		})
+	}
+}
+
+func TestCLI_SetVersionCommand_MultiModule_UnreadableResult(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	modules := []string{"module-a", "module-b"}
+	for _, m := range modules {
+		dir := filepath.Join(tmpDir, m)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		testutils.WriteTempVersionFile(t, dir, "1.0.0")
+	}
+
+	cfg := &config.Config{
+		Path: ".version",
+		Workspace: &config.WorkspaceConfig{
+			Discovery: &config.DiscoveryConfig{
+				Enabled:        new(true),
+				Recursive:      new(true),
+				ModuleMaxDepth: new(10),
+			},
+		},
+	}
+	appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg)})
+	t.Chdir(tmpDir)
+
+	err := appCli.Run(context.Background(), []string{"sley", "set", "1.2.3+7", "--pre", "rc.1+9", "--all"})
+	if want := `invalid version "1.2.3-rc.1+9+7"`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got error %v, want it to contain %q", err, want)
+	}
+	for _, m := range modules {
+		if got := testutils.ReadTempVersionFile(t, filepath.Join(tmpDir, m)); got != "1.0.0" {
+			t.Errorf("%s: got %q, want the old version %q", m, got, "1.0.0")
+		}
+	}
+}
+
+func TestCLI_SetVersionCommand_FlagWhitespace(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := &config.Config{Path: filepath.Join(tmpDir, ".version")}
+	appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg)})
+
+	testutils.RunCLITest(t, appCli, []string{"sley", "set", "1.2.3", "--pre", "rc.1 "}, tmpDir)
+
+	// Read the raw bytes: ReadTempVersionFile trims them.
+	data, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "1.2.3-rc.1\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

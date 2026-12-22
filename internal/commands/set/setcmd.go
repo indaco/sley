@@ -63,8 +63,11 @@ func runSetCmd(ctx context.Context, cmd *cli.Command, cfg *config.Config) error 
 		version.Build = cmd.String("meta")
 	}
 	// A flag value can make the result unreadable, so parse it before the write.
-	if _, err := semver.ParseVersion(version.String()); err != nil {
-		return fmt.Errorf("invalid version: %w", err)
+	// Keep the parsed result: it has no surrounding space.
+	combined := version.String()
+	version, err = semver.ParseVersion(combined)
+	if err != nil {
+		return fmt.Errorf("invalid version %q: %w", combined, err)
 	}
 
 	// Get execution context to determine single vs multi-module mode
