@@ -1,12 +1,15 @@
 package bump
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/extensionmgr"
 	"github.com/indaco/sley/internal/plugins"
@@ -409,4 +412,56 @@ func recordAuditLogEntry(registry *plugins.PluginRegistry, version, previousVers
 
 	// RecordEntry handles errors gracefully and logs warnings
 	return al.RecordEntry(entry)
+}
+
+// snapshotVersionFiles reads the version files. The returned function writes back
+// each file that changed since then, and returns cause with the write errors.
+// It keeps bytes, because a parsed version loses the newline state.
+func snapshotVersionFiles(paths ...string) (func(cause error) error, error) {
+	saved := make([][]byte, len(paths))
+	modes := make([]os.FileMode, len(paths))
+	for i, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, apperrors.WrapFile("read", path, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, apperrors.WrapFile("read", path, err)
+		}
+		saved[i], modes[i] = data, info.Mode().Perm()
+	}
+	return func(cause error) error {
+		for i, path := range paths {
+			if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, saved[i]) {
+				continue
+			}
+			if err := restoreFile(path, saved[i], modes[i]); err != nil {
+				cause = errors.Join(cause, apperrors.WrapFile("restore", path, err))
+				continue
+			}
+			printer.PrintWarning(fmt.Sprintf("Restored %s to its content from before the pre-bump hooks", path))
+		}
+		return cause
+	}, nil
+}
+
+// restoreFile writes data to path and gives the file its mode again. It changes
+// the mode only if necessary: only the owner of a file can do that. It does not
+// change the mode of a directory that took the place of the file.
+func restoreFile(path string, data []byte, mode os.FileMode) error {
+	hasOtherMode := func(want os.FileMode) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular() && info.Mode().Perm() != want
+	}
+	// The file can be read-only. A failure shows at the write.
+	if hasOtherMode(mode | 0o200) {
+		_ = os.Chmod(path, mode|0o200)
+	}
+	err := os.WriteFile(path, data, mode)
+	// The umask applies to a file that WriteFile creates.
+	if hasOtherMode(mode) {
+		err = errors.Join(err, os.Chmod(path, mode))
+	}
+	return err
 }

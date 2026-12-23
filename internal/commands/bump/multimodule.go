@@ -2,6 +2,7 @@ package bump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func runMultiModuleBump(
 	deps *bumpDeps,
 	bumpType operations.BumpType,
 	preRelease, metadata string,
-	preserveMetadata bool,
+	preserveMetadata, keepHookVersion bool,
 ) error {
 	fs := core.NewOSFileSystem()
 	bumperFn := func() semver.VersionBumper { return semver.NewDefaultBumper() }
@@ -40,8 +41,15 @@ func runMultiModuleBump(
 	skipHooks := cmd.Bool("skip-hooks")
 
 	// Pre-bump phase: run extension hooks and validations per module before any writes.
-	if err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks); err != nil {
+	restoreKept, err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion)
+	if err != nil {
 		return err
+	}
+
+	for _, mod := range execCtx.Modules {
+		if metadata != "" && operation.Keeps(mod.Path) {
+			printer.PrintWarning(fmt.Sprintf("--meta was not applied to %s: a pre-bump hook set its version", mod.Name))
+		}
 	}
 
 	// Create executor with options from flags
@@ -61,6 +69,13 @@ func runMultiModuleBump(
 		_ = err
 	}
 
+	// Restore before the output: it must agree with the files.
+	var failure error
+	if workspace.HasErrors(results) {
+		// A retry must get the version of a hook again, not bump it.
+		failure = restoreKept(results)
+	}
+
 	// Format and display results
 	format := cmd.String("format")
 	quiet := cmd.Bool("quiet")
@@ -75,25 +90,36 @@ func runMultiModuleBump(
 	}
 
 	// Return error if any failures occurred during version bumps
-	if workspace.HasErrors(results) {
-		return fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results))
+	if failure != nil {
+		return failure
 	}
 
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, registry, cfg, string(bumpType), skipHooks)
+	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
+}
+
+// markRestored reports the module at path as not written.
+func markRestored(results []workspace.ExecutionResult, path string) {
+	for i, result := range results {
+		if result.Success && result.Module != nil && result.Module.Path == path {
+			results[i].Success = false
+			results[i].NewVersion = ""
+			results[i].Error = errors.New("not written: a different module failed")
+		}
+	}
 }
 
 // runPerModulePostBump executes post-bump actions, extension hooks, and commit/tag
 // sequentially for each successfully bumped module.
-func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) error {
+func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks bool) error {
 	var postBumpErrors []error
 	for _, result := range results {
 		if !result.Success || result.Module == nil {
 			continue
 		}
-		if err := postBumpForModule(ctx, result, registry, cfg, bumpTypeStr, skipHooks); err != nil {
+		if err := postBumpForModule(ctx, result, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks); err != nil {
 			postBumpErrors = append(postBumpErrors, err)
 		}
 	}
@@ -138,27 +164,118 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 
 // runPreBumpPhase runs extension hooks and validations for all modules before any
 // version writes. This ensures all modules pass validation before committing to bumps.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks bool) error {
+// With keepHookVersion, a version that a hook sets is written without a bump.
+// The returned function restores the files of these modules after a failed write.
+// A failed post-bump step restores nothing: the new versions are in use then.
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(results []workspace.ExecutionResult) error, err error) {
+	// A refused bump must not leave the version of a hook: a retry finds no
+	// change then, and bumps that version again.
+	restores := make([]func(error) error, len(modules))
+	if keepHookVersion {
+		for i, mod := range modules {
+			restore, snapshotErr := snapshotVersionFiles(mod.Path)
+			if snapshotErr != nil {
+				return nil, snapshotErr
+			}
+			restores[i] = restore
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			for _, restore := range restores {
+				err = restore(err)
+			}
+		}()
+	}
+
+	// All hooks run before the first validation: the hook of one module can
+	// change the version of a different selected module.
 	for _, mod := range modules {
 		effectiveCfg := resolveModuleConfig(cfg, deriveModulePath(mod.RelPath), mod.Dir)
 
 		// Preview to get new/old versions for validation
 		result, err := op.Preview(ctx, mod.Path)
 		if err != nil {
-			return fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
+		}
+
+		// The hook of an earlier module can set this version. Then this hook must
+		// get the version that sley writes.
+		next, previous, hookBumpType := result.NewVersion, result.PreviousVersion.String(), bumpTypeStr
+		if keepHookVersion && previous != mod.CurrentVersion {
+			next, previous, hookBumpType = result.PreviousVersion, mod.CurrentVersion, string(operations.BumpAuto)
 		}
 
 		// Pre-bump extension hooks (may modify .version file)
-		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, result.NewVersion.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
-			return fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
+		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, next.String(), previous, hookBumpType, skipHooks); err != nil {
+			return nil, fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
+		}
+	}
+
+	for _, mod := range modules {
+		// Preview again: validate the version that Execute calculates.
+		result, err := op.Preview(ctx, mod.Path)
+		if err != nil {
+			return nil, fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
+		}
+
+		// Discovery reads CurrentVersion before the hooks run.
+		next, previous := result.NewVersion, result.PreviousVersion
+		if keepHookVersion && previous.String() != mod.CurrentVersion {
+			next = previous
+			op.KeepVersion(mod.Path)
 		}
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, bumpTypeStr); err != nil {
-			return fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
+		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next)); err != nil {
+			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}
-	return nil
+	return func(results []workspace.ExecutionResult) error {
+		var restoreErrs error
+		for i, mod := range modules {
+			if !op.Keeps(mod.Path) {
+				continue
+			}
+			if err := restores[i](nil); err != nil {
+				restoreErrs = errors.Join(restoreErrs, err)
+				continue
+			}
+			markRestored(results, mod.Path)
+		}
+		// Count after the loop: a restored module counts as failed.
+		return errors.Join(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)), restoreErrs)
+	}, nil
+}
+
+// moduleBumpType returns the bump type of one module. A kept version did not
+// get the bump of the run.
+func moduleBumpType(op *operations.BumpOperation, path, runType string) string {
+	if op.Keeps(path) {
+		return string(operations.BumpAuto)
+	}
+	return runType
+}
+
+// policyBumpType returns the bump type that the version rules check. For a kept
+// version, it is the step that the hook made. A file that had no readable version
+// before the hooks has no step, because the hook of an earlier module repaired
+// it. Its bump type is auto: it did not get the bump of the run.
+func policyBumpType(op *operations.BumpOperation, mod *workspace.Module, runType string, next semver.SemVersion) string {
+	before, err := semver.ParseVersion(mod.CurrentVersion)
+	switch {
+	case !op.Keeps(mod.Path):
+		return runType
+	case err != nil:
+		return string(operations.BumpAuto)
+	case next.Major != before.Major:
+		return string(operations.BumpMajor)
+	case next.Minor != before.Minor:
+		return string(operations.BumpMinor)
+	default:
+		return string(operations.BumpPatch)
+	}
 }
 
 // resolveModuleName returns a display name for the module.

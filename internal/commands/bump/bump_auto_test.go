@@ -10,10 +10,12 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
+	"github.com/indaco/sley/internal/plugins/releasegate"
 
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
+	"github.com/indaco/sley/internal/plugins/versionvalidator"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
 	"github.com/urfave/cli/v3"
@@ -881,7 +883,7 @@ func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
 		wantVersion string
 	}{
 		{name: "hook changes a sync file", wantVersion: "1.2.3"},
-		{name: "hook also changes the version", hookVersion: "2.0.0", wantVersion: "2.0.0"},
+		{name: "hook also changes the version", hookVersion: "2.0.0", wantVersion: "1.2.3"},
 	}
 
 	for _, tt := range tests {
@@ -947,6 +949,204 @@ func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
 				if string(got) != want {
 					t.Errorf("%s: got %q, want %q", path, got, want)
 				}
+			}
+		})
+	}
+}
+
+// The tests change the directory, so read the path of testdata before that.
+var hookScriptDir, _ = filepath.Abs("testdata")
+
+// writePreBumpHook writes an extension in dir with a pre-bump hook that runs body.
+func writePreBumpHook(t *testing.T, dir, body string) config.ExtensionConfig {
+	t.Helper()
+	ext := filepath.Join(dir, "ext")
+	if err := os.MkdirAll(ext, 0o700); err != nil {
+		t.Fatalf("failed to create the extension directory: %v", err)
+	}
+	for name, content := range map[string]string{
+		"extension.yaml": "name: ext\nversion: 1.0.0\ndescription: d\nauthor: a\n" +
+			"repository: https://github.com/test/test\nentry: hook.sh\nhooks:\n  - pre-bump\n",
+		"body": body + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(ext, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+	script := filepath.Join(hookScriptDir, "pre-bump-hook.sh")
+	// Go caches a test result. The read makes the cache track the script.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatalf("failed to read the hook script: %v", err)
+	}
+	if err := os.Symlink(script, filepath.Join(ext, "hook.sh")); err != nil {
+		t.Fatalf("failed to link the hook script: %v", err)
+	}
+	return config.ExtensionConfig{Name: "ext", Path: ext, Enabled: true}
+}
+
+// evenMinorRegistry returns a registry that refuses an odd minor version.
+func evenMinorRegistry(t *testing.T) *plugins.PluginRegistry {
+	t.Helper()
+	registry := plugins.NewPluginRegistry()
+	validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
+		Enabled: true,
+		Rules:   []versionvalidator.Rule{{Type: versionvalidator.RuleRequireEvenMinor, Enabled: true}},
+	})
+	if err := registry.RegisterVersionValidator(validator); err != nil {
+		t.Fatalf("failed to register the version validator: %v", err)
+	}
+	return registry
+}
+
+// The validations must apply to the version that bump auto writes.
+func TestBumpAuto_ValidatesAfterPreBumpHooks(t *testing.T) {
+	const refusal = "even minor version"
+
+	tests := []struct {
+		name    string
+		start   string
+		hook    string // runs in the project directory
+		args    []string
+		noSync  bool // the sync file does not exist before the hook
+		wantErr string
+		want    string // .version after the bump; empty means do not check
+	}{
+		{name: "hook writes a refused version", start: "1.2.0", hook: "echo 1.3.0 > .version", wantErr: refusal, want: "1.2.0"},
+		{name: "hook fails", start: "1.2.0", hook: "echo 1.4.0 > .version; exit 1", wantErr: "pre-bump", want: "1.2.0"},
+		{name: "hook deletes the version file", start: "1.2.0", hook: "rm .version", wantErr: "failed to re-read version", want: "1.2.0"},
+		{name: "hook repairs a refused version", start: "1.3.0", hook: "echo 1.4.0 > .version", want: "1.4.0"},
+		{name: "hook creates a missing sync file", start: "1.2.0", hook: `echo '{"version":"1.2.0"}' > a.json`, noSync: true, want: "1.2.1"},
+		{name: "skip hooks still validates", start: "1.3.0", hook: "echo 1.4.0 > .version", args: []string{"--skip-hooks"}, wantErr: refusal, want: "1.3.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			versionPath := testutils.WriteTempVersionFile(t, dir, tt.start)
+			jsonPath := filepath.Join(dir, "a.json")
+			if !tt.noSync {
+				if err := os.WriteFile(jsonPath, []byte(`{"version":"1.2.0"}`), 0o600); err != nil {
+					t.Fatalf("failed to write a.json: %v", err)
+				}
+			}
+
+			registry := evenMinorRegistry(t)
+			checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+				Enabled:  true,
+				AutoSync: true,
+				Files:    []dependencycheck.FileConfig{{Path: jsonPath, Format: "json", Field: "version"}},
+			})
+			if err := registry.RegisterDependencyChecker(checker); err != nil {
+				t.Fatalf("failed to register dependency checker: %v", err)
+			}
+			cfg := &config.Config{
+				Path:       versionPath,
+				Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+tt.hook)},
+			}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+			// A failed hook has an exit code. Without this, the test process exits.
+			appCli.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+
+			args := append([]string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"}, tt.args...)
+			err := appCli.Run(t.Context(), args)
+
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("bump auto: got error %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("bump auto: got error %v, want %q", err, tt.wantErr)
+			}
+			if got := testutils.ReadTempVersionFile(t, dir); tt.want != "" && got != tt.want {
+				t.Errorf(".version: got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A failed write must start the restore.
+func TestBumpAuto_RestoresWhenTheWriteFails(t *testing.T) {
+	skipForRoot(t)
+	dir := t.TempDir()
+	versionPath := testutils.WriteTempVersionFile(t, dir, "1.2.0")
+	cfg := &config.Config{
+		Path:       versionPath,
+		Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 1.4.0 > '"+versionPath+"'; chmod 400 '"+versionPath+"'")},
+	}
+	appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, plugins.NewPluginRegistry())})
+
+	err := appCli.Run(t.Context(), []string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"})
+
+	if err == nil || !strings.Contains(err.Error(), "failed to save version") {
+		t.Fatalf("bump auto: got error %v, want a save error", err)
+	}
+	if got := testutils.ReadTempVersionFile(t, dir); got != "1.2.0" {
+		t.Errorf(".version: got %q, want %q", got, "1.2.0")
+	}
+}
+
+// gateGit is a git repository that is dirty when path changes.
+type gateGit struct{ path, original, branch string }
+
+func (g gateGit) IsWorktreeClean() (bool, error) {
+	data, err := os.ReadFile(g.path)
+	return string(data) == g.original, err
+}
+func (g gateGit) GetCurrentBranch() (string, error)      { return g.branch, nil }
+func (g gateGit) GetRecentCommits(int) ([]string, error) { return nil, nil }
+
+// The release gate is about the state before the bump. It must not see the
+// edits of a hook, and a refusal must not run a hook.
+func TestBumpAuto_RunsTheReleaseGateBeforeHooks(t *testing.T) {
+	tests := []struct {
+		name    string
+		branch  string
+		args    []string
+		wantErr string
+		want    string
+		wantRun bool
+	}{
+		{name: "hook edits the version file of a clean tree", branch: "main", want: "1.4.0", wantRun: true},
+		{name: "blocked branch runs no hook", branch: "wip", wantErr: "not allowed", want: "1.2.0"},
+		{name: "skip hooks still runs the gate", branch: "wip", args: []string{"--skip-hooks"}, wantErr: "not allowed", want: "1.2.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			versionPath := testutils.WriteTempVersionFile(t, dir, "1.2.0")
+			original, err := os.ReadFile(versionPath)
+			if err != nil {
+				t.Fatalf("failed to read the version file: %v", err)
+			}
+			marker := filepath.Join(dir, "ran")
+			registry := plugins.NewPluginRegistry()
+			gate := releasegate.NewReleaseGateWithOps(&releasegate.Config{
+				Enabled:              true,
+				RequireCleanWorktree: true,
+				BlockedBranches:      []string{"wip"},
+			}, gateGit{path: versionPath, original: string(original), branch: tt.branch})
+			if err := registry.RegisterReleaseGate(gate); err != nil {
+				t.Fatalf("failed to register the release gate: %v", err)
+			}
+			cfg := &config.Config{
+				Path:       versionPath,
+				Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'; echo 1.4.0 > '"+versionPath+"'")},
+			}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+			err = appCli.Run(t.Context(), append([]string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"}, tt.args...))
+
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("bump auto: got error %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("bump auto: got error %v, want %q", err, tt.wantErr)
+			}
+			if got := testutils.ReadTempVersionFile(t, dir); got != tt.want {
+				t.Errorf(".version: got %q, want %q", got, tt.want)
+			}
+			if _, err := os.Stat(marker); (err == nil) != tt.wantRun {
+				t.Errorf("hook ran: got %t, want %t", err == nil, tt.wantRun)
 			}
 		})
 	}

@@ -141,7 +141,7 @@ func runBumpAuto(ctx context.Context, cfg *config.Config, registry *plugins.Plug
 		tagPrefix = resolveTagPrefix(registry, modulePath)
 	}
 	bumpType := determineBumpType(deps, registry, label, disableInfer, since, until, tagPrefix, modulePath)
-	return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, deps, bumpType, "", meta, isPreserveMeta)
+	return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, deps, bumpType, "", meta, isPreserveMeta, true)
 }
 
 // determineBumpType determines the bump type for multi-module auto bump.
@@ -203,36 +203,13 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 	next = setBuildMetadata(current, next, meta, isPreserveMeta)
 
-	// Execute all pre-bump validations
-	if err := executePreBumpValidations(registry, next, current, "auto"); err != nil {
+	next, restore, err := runAutoPreBumpPhase(ctx, cfg, registry, path, current, next, skipHooks)
+	if err != nil {
 		return err
-	}
-
-	// Run pre-bump extension hooks
-	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
-		return err
-	}
-
-	// Re-read the version file in case an extension modified it.
-	// If the extension changed the version, use it directly without additional bumping.
-	// This is important when commit-parser: false - the extension sets the definitive version.
-	if !skipHooks {
-		updatedVersion, err := semver.ReadVersion(path)
-		if err != nil {
-			return fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
-		}
-		// If the version file was modified by an extension, use the extension's version as-is
-		if updatedVersion.String() != current.String() {
-			next = updatedVersion
-		}
-		// A hook can change a sync file after the first check.
-		if err := operations.CheckDependencies(registry); err != nil {
-			return err
-		}
 	}
 
 	if err := semver.SaveVersion(path, next); err != nil {
-		return fmt.Errorf("failed to save version: %w", err)
+		return restore(fmt.Errorf("failed to save version: %w", err))
 	}
 
 	// Execute all post-bump actions
@@ -252,6 +229,51 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 	printer.PrintFaint(fmt.Sprintf("Bumped version from %s to %s", current.String(), printer.Info(next.String())))
 	return nil
+}
+
+// runAutoPreBumpPhase runs the release gate, the pre-bump hooks and then the
+// version validations. It returns the version to write, which is the version of
+// a hook that sets one, and a function that restores the version file after a
+// failed write.
+func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (version semver.SemVersion, restore func(cause error) error, err error) {
+	// The gate is about the state before the bump: it runs before a hook can
+	// change the worktree.
+	if err := validateReleaseGate(registry, next, current, "auto"); err != nil {
+		return semver.SemVersion{}, nil, err
+	}
+
+	// A refused bump must not leave the version of a hook: a retry finds no
+	// change then, and bumps that version again.
+	undo, err := snapshotVersionFiles(path)
+	if err != nil {
+		return semver.SemVersion{}, nil, err
+	}
+	defer func() {
+		if err != nil {
+			err = undo(err)
+		}
+	}()
+
+	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
+		return semver.SemVersion{}, nil, err
+	}
+
+	// If a hook changed the version file, use that version without another bump.
+	// This is important when commit-parser is false: the hook sets the version.
+	if !skipHooks {
+		updated, err := semver.ReadVersion(path)
+		if err != nil {
+			return semver.SemVersion{}, nil, fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
+		}
+		if updated.String() != current.String() {
+			next = updated
+		}
+	}
+
+	if err := executeVersionValidations(registry, next, current, "auto"); err != nil {
+		return semver.SemVersion{}, nil, err
+	}
+	return next, undo, nil
 }
 
 // getNextVersion determines the next semantic version based on the provided label,

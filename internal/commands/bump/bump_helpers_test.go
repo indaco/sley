@@ -1,15 +1,22 @@
 package bump
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/indaco/sley/internal/apperrors"
+	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
+	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
+	"github.com/indaco/sley/internal/testutils"
+	"github.com/indaco/sley/internal/workspace"
 )
 
 /* ------------------------------------------------------------------------- */
@@ -327,5 +334,283 @@ func TestExecutePreBumpValidations_RefusedDependencyFile(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "package.json") {
 		t.Errorf("executePreBumpValidations(): got error %v, want one that names package.json", err)
+	}
+}
+
+func TestSnapshotVersionFiles(t *testing.T) {
+	const original = "1.2.3"
+	cause := errors.New("refused")
+
+	tests := []struct {
+		name     string
+		change   func(path string) error
+		wantWarn bool
+		wantFail bool // the file cannot be written back
+	}{
+		{name: "not changed", change: func(path string) error { return os.Chmod(path, 0o400) }},
+		{name: "changed", change: func(path string) error { return os.WriteFile(path, []byte("2.0.0\n"), 0o600) }, wantWarn: true},
+		{name: "only a newline added", change: func(path string) error { return os.WriteFile(path, []byte(original+"\n"), 0o600) }, wantWarn: true},
+		{name: "deleted", change: os.Remove, wantWarn: true},
+		{name: "cannot be written", change: func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0o700)
+		}, wantFail: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".version")
+			if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+				t.Fatalf("failed to write the version file: %v", err)
+			}
+			restore, err := snapshotVersionFiles(path)
+			if err != nil {
+				t.Fatalf("snapshotVersionFiles: got error %v", err)
+			}
+			if err := tt.change(path); err != nil {
+				t.Fatalf("failed to change the version file: %v", err)
+			}
+
+			var got error
+			out, err := testutils.CaptureStdout(func() { got = restore(cause) })
+			if err != nil {
+				t.Fatalf("failed to capture the output: %v", err)
+			}
+
+			if !errors.Is(got, cause) || !strings.HasPrefix(got.Error(), cause.Error()) {
+				t.Errorf("restore: got error %v, want the cause first", got)
+			}
+			fileErr, failed := errors.AsType[*apperrors.FileError](got)
+			if failed != tt.wantFail || (failed && fileErr.Op != "restore") {
+				t.Errorf("restore: got error %v, want a restore error %t", got, tt.wantFail)
+			}
+			if warned := strings.Contains(out, "Restored "+path); warned != tt.wantWarn {
+				t.Errorf("output %q: got warning %t, want %t", out, warned, tt.wantWarn)
+			}
+			if tt.wantFail {
+				return
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != original {
+				t.Errorf("version file: got %q (error %v), want %q", data, err, original)
+			}
+		})
+	}
+}
+
+func TestSnapshotVersionFiles_ReadError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+
+	restore, err := snapshotVersionFiles(path)
+
+	if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" || restore != nil {
+		t.Errorf("snapshotVersionFiles: got error %v, want a read error and no function", err)
+	}
+}
+
+// Without a copy of the version files, sley cannot restore them. No hook runs.
+func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
+	// A missing file fails at Stat, and a directory fails at ReadFile.
+	for name, path := range map[string]string{"missing": filepath.Join(t.TempDir(), "missing"), "directory": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "ran")
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'")}}
+			registry := plugins.NewPluginRegistry()
+
+			_, _, singleErr := runAutoPreBumpPhase(t.Context(), cfg, registry, path, semver.SemVersion{}, semver.SemVersion{}, false)
+			_, multiErr := runPreBumpPhase(t.Context(), cfg, registry, nil, []*workspace.Module{{Path: path}}, "auto", false, true)
+
+			for mode, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
+				if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {
+					t.Errorf("%s: got error %v, want a read error", mode, err)
+				}
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("marker: got error %v, want no hook run", err)
+			}
+		})
+	}
+}
+
+func TestSnapshotVersionFiles_ContinuesAfterAFailedRestore(t *testing.T) {
+	dir := t.TempDir()
+	blocked, changed := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, path := range []string{blocked, changed} {
+		if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+			t.Fatalf("failed to write %s: %v", path, err)
+		}
+	}
+	restore, err := snapshotVersionFiles(blocked, changed)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	// A directory cannot be written, also by root.
+	if err := errors.Join(os.Remove(blocked), os.Mkdir(blocked, 0o700), os.WriteFile(changed, []byte("2.0.0\n"), 0o600)); err != nil {
+		t.Fatalf("failed to change the files: %v", err)
+	}
+
+	got := restore(errors.New("refused"))
+
+	if fileErr, ok := errors.AsType[*apperrors.FileError](got); !ok || fileErr.Path != blocked {
+		t.Errorf("restore: got error %v, want a restore error for %s", got, blocked)
+	}
+	if data, err := os.ReadFile(changed); err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("%s: got %q (error %v), want %q", changed, data, err, "1.2.3\n")
+	}
+}
+
+// A deleted file comes back with the mode that it had.
+func TestSnapshotVersionFiles_KeepsTheMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("failed to set the mode: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("failed to delete the version file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o666 {
+		t.Errorf("mode: got %v (error %v), want -rw-rw-rw-", info, err)
+	}
+}
+
+// A hook can leave a version file read-only.
+func TestSnapshotVersionFiles_RestoresAReadOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.WriteFile(path, []byte("2.0.0\n"), 0o600), os.Chmod(path, 0o400)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("content: got %q (error %v), want %q", data, err, "1.2.3\n")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("mode: got %v (error %v), want -rw-------", info, err)
+	}
+}
+
+// A version file can be read-only before the hooks.
+func TestSnapshotVersionFiles_RestoresAFileThatWasReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o400); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.Chmod(path, 0o600), os.WriteFile(path, []byte("2.0.0\n"), 0o600), os.Chmod(path, 0o400)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("content: got %q (error %v), want %q", data, err, "1.2.3\n")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o400 {
+		t.Errorf("mode: got %v (error %v), want -r--------", info, err)
+	}
+}
+
+// The restore must not change a directory that took the place of the file.
+func TestSnapshotVersionFiles_LeavesADirectoryAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+
+	if got := restore(errors.New("refused")); !strings.Contains(got.Error(), "restore") {
+		t.Errorf("restore: got error %v, want a restore error", got)
+	}
+
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("mode: got %v (error %v), want drwx------", info, err)
+	}
+}
+
+// A version file that sley cannot read before the hooks stops the bump.
+func TestPreBumpPhase_StopsOnAnUnreadableVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".version")
+	marker := filepath.Join(dir, "ran")
+	if err := os.WriteFile(path, []byte("bad\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'")}}
+	registry := plugins.NewPluginRegistry()
+	op := operations.NewBumpOperation(core.NewOSFileSystem(), semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
+
+	_, err := runPreBumpPhase(t.Context(), cfg, registry, op, []*workspace.Module{{Name: "ma", Path: path}}, "patch", false, false)
+
+	if err == nil || !strings.Contains(err.Error(), "module ma: preview failed") {
+		t.Errorf("got error %v, want a preview error", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("marker: got error %v, want no hook run", err)
+	}
+}
+
+// The shared hook script must not hide a broken test hook.
+func TestWritePreBumpHook_ResultOfTheBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantFail bool
+	}{
+		{name: "syntax error", body: "if", wantFail: true},
+		{name: "last command fails", body: "false"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, tt.body)}}
+
+			err := runPreBumpExtensionHooks(t.Context(), cfg, filepath.Join(dir, ".version"), "1.2.4", "1.2.3", "patch", false)
+
+			if (err != nil) != tt.wantFail {
+				t.Errorf("hook: got error %v, want a failure: %t", err, tt.wantFail)
+			}
+		})
 	}
 }
