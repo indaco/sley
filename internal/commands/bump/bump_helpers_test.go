@@ -410,8 +410,8 @@ func TestSnapshotVersionFiles_ReadError(t *testing.T) {
 func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing")
 
-	_, singleErr := runAutoPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), path, semver.SemVersion{}, semver.SemVersion{}, true)
-	multiErr := runPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), nil, []*workspace.Module{{Path: path}}, "auto", true, true)
+	_, _, singleErr := runAutoPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), path, semver.SemVersion{}, semver.SemVersion{}, true)
+	_, multiErr := runPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), nil, []*workspace.Module{{Path: path}}, "auto", true, true)
 
 	for name, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
 		if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {

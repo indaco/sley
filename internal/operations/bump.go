@@ -54,6 +54,9 @@ func (op *BumpOperation) KeepVersion(path string) {
 	op.keptPaths[path] = true
 }
 
+// Keeps reports whether KeepVersion was called for path.
+func (op *BumpOperation) Keeps(path string) bool { return op.keptPaths[path] }
+
 // Execute performs the bump operation on the module.
 func (op *BumpOperation) Execute(ctx context.Context, mod *workspace.Module) error {
 	// Check for context cancellation

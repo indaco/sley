@@ -40,7 +40,8 @@ func runMultiModuleBump(
 	skipHooks := cmd.Bool("skip-hooks")
 
 	// Pre-bump phase: run extension hooks and validations per module before any writes.
-	if err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion); err != nil {
+	restoreKept, err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion)
+	if err != nil {
 		return err
 	}
 
@@ -76,7 +77,8 @@ func runMultiModuleBump(
 
 	// Return error if any failures occurred during version bumps
 	if workspace.HasErrors(results) {
-		return fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results))
+		// A retry must get the version of a hook again, not bump it.
+		return restoreKept(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)))
 	}
 
 	// Run post-bump actions sequentially per module.
@@ -139,20 +141,25 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 // runPreBumpPhase runs extension hooks and validations for all modules before any
 // version writes. This ensures all modules pass validation before committing to bumps.
 // With keepHookVersion, a version that a hook sets is written without a bump.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (err error) {
+// The returned function restores the files of these modules after a failed write.
+// A failed post-bump step restores nothing: the new versions are in use then.
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(cause error) error, err error) {
 	// A refused bump must not leave the version of a hook: a retry finds no
 	// change then, and bumps that version again.
+	restores := make([]func(error) error, len(modules))
 	if keepHookVersion {
-		paths := make([]string, len(modules))
 		for i, mod := range modules {
-			paths[i] = mod.Path
-		}
-		restore, snapshotErr := snapshotVersionFiles(paths...)
-		if snapshotErr != nil {
-			return snapshotErr
+			restore, snapshotErr := snapshotVersionFiles(mod.Path)
+			if snapshotErr != nil {
+				return nil, snapshotErr
+			}
+			restores[i] = restore
 		}
 		defer func() {
-			if err != nil {
+			if err == nil {
+				return
+			}
+			for _, restore := range restores {
 				err = restore(err)
 			}
 		}()
@@ -166,12 +173,12 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		// Preview to get new/old versions for validation
 		result, err := op.Preview(ctx, mod.Path)
 		if err != nil {
-			return fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
 		}
 
 		// Pre-bump extension hooks (may modify .version file)
 		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, result.NewVersion.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
-			return fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
 		}
 	}
 
@@ -179,7 +186,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		// Preview again: validate the version that Execute calculates.
 		result, err := op.Preview(ctx, mod.Path)
 		if err != nil {
-			return fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
 		}
 
 		// Discovery reads CurrentVersion before the hooks run.
@@ -191,10 +198,17 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
 		if err := executePreBumpValidations(registry, next, previous, bumpTypeStr); err != nil {
-			return fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
+			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}
-	return nil
+	return func(cause error) error {
+		for i, mod := range modules {
+			if op.Keeps(mod.Path) {
+				cause = restores[i](cause)
+			}
+		}
+		return cause
+	}, nil
 }
 
 // resolveModuleName returns a display name for the module.

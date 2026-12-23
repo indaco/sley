@@ -203,13 +203,13 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 	next = setBuildMetadata(current, next, meta, isPreserveMeta)
 
-	next, err = runAutoPreBumpPhase(ctx, cfg, registry, path, current, next, skipHooks)
+	next, restore, err := runAutoPreBumpPhase(ctx, cfg, registry, path, current, next, skipHooks)
 	if err != nil {
 		return err
 	}
 
 	if err := semver.SaveVersion(path, next); err != nil {
-		return fmt.Errorf("failed to save version: %w", err)
+		return restore(fmt.Errorf("failed to save version: %w", err))
 	}
 
 	// Execute all post-bump actions
@@ -232,22 +232,23 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 }
 
 // runAutoPreBumpPhase runs the pre-bump hooks and then the validations. It
-// returns the version to write, which is the version of a hook that sets one.
-func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (version semver.SemVersion, err error) {
+// returns the version to write, which is the version of a hook that sets one,
+// and a function that restores the version file after a failed write.
+func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (version semver.SemVersion, restore func(cause error) error, err error) {
 	// A refused bump must not leave the version of a hook: a retry finds no
 	// change then, and bumps that version again.
-	restore, err := snapshotVersionFiles(path)
+	undo, err := snapshotVersionFiles(path)
 	if err != nil {
-		return semver.SemVersion{}, err
+		return semver.SemVersion{}, nil, err
 	}
 	defer func() {
 		if err != nil {
-			err = restore(err)
+			err = undo(err)
 		}
 	}()
 
 	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
-		return semver.SemVersion{}, err
+		return semver.SemVersion{}, nil, err
 	}
 
 	// If a hook changed the version file, use that version without another bump.
@@ -255,7 +256,7 @@ func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plug
 	if !skipHooks {
 		updated, err := semver.ReadVersion(path)
 		if err != nil {
-			return semver.SemVersion{}, fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
+			return semver.SemVersion{}, nil, fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
 		}
 		if updated.String() != current.String() {
 			next = updated
@@ -263,9 +264,9 @@ func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plug
 	}
 
 	if err := executePreBumpValidations(registry, next, current, "auto"); err != nil {
-		return semver.SemVersion{}, err
+		return semver.SemVersion{}, nil, err
 	}
-	return next, nil
+	return next, undo, nil
 }
 
 // getNextVersion determines the next semantic version based on the provided label,

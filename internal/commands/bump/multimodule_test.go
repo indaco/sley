@@ -10,6 +10,7 @@ import (
 
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/testutils"
 	"github.com/indaco/sley/internal/workspace"
 	"github.com/urfave/cli/v3"
 )
@@ -520,6 +521,59 @@ func TestRunPreBumpPhase_ValidatesAfterAllHooks(t *testing.T) {
 					t.Errorf("%s: got %q, want %q", module, got, want)
 				}
 			}
+		})
+	}
+}
+
+// runAutoAll runs "bump auto --all" in a workspace with the modules ma and mb.
+// The pre-bump hook runs body in the workspace directory.
+func runAutoAll(t *testing.T, registry *plugins.PluginRegistry, body string, args ...string) (dir, out string, err error) {
+	t.Helper()
+	dir = t.TempDir()
+	setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0", "mb": "1.2.0"})
+	t.Chdir(dir)
+
+	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+body)}}
+	app := buildMultiModuleCLI(cfg, registry)
+	app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+
+	out, captureErr := testutils.CaptureStdout(func() {
+		err = app.Run(t.Context(), append([]string{"sley", "bump", "auto", "--all"}, args...))
+	})
+	if captureErr != nil {
+		t.Fatalf("failed to capture the output: %v", captureErr)
+	}
+	return dir, out, err
+}
+
+func checkModules(t *testing.T, dir, wantA, wantB string) {
+	t.Helper()
+	for module, want := range map[string]string{"ma": wantA, "mb": wantB} {
+		if got := readModuleVersionFromDir(t, dir, module); got != want {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// A retry after a failed write must not skip the version of a hook.
+func TestBumpAutoAll_RestoresKeptVersionsWhenAWriteFails(t *testing.T) {
+	tests := []struct {
+		name  string
+		hook  string
+		wantA string
+	}{
+		{name: "kept module is restored", hook: "echo 1.4.0 > ma/.version; chmod 400 mb/.version", wantA: "1.2.0"},
+		{name: "bumped module without a hook change stays", hook: "chmod 400 mb/.version", wantA: "1.2.1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, _, err := runAutoAll(t, plugins.NewPluginRegistry(), tt.hook)
+
+			if err == nil || !strings.Contains(err.Error(), "module(s) failed") {
+				t.Errorf("bump auto: got error %v, want a failed module", err)
+			}
+			checkModules(t, dir, tt.wantA, "1.2.0")
 		})
 	}
 }
