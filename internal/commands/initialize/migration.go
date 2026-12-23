@@ -1,6 +1,7 @@
 package initialize
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -129,7 +130,8 @@ func detectChartVersion(path string) (string, error) {
 		Version string `yaml:"version"`
 	}
 
-	if err := yaml.Unmarshal(data, &chart); err != nil {
+	// The YAML library reads a byte order mark as part of the first key.
+	if err := yaml.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &chart); err != nil {
 		return "", err
 	}
 
