@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -275,7 +276,8 @@ func TestOSGitTagOperations_PushTag(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 
 		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			if name != "git" || len(args) < 3 || args[0] != "push" || args[1] != "origin" {
+			// The full ref keeps a leading "+" from forcing the push
+			if name != "git" || len(args) != 3 || args[0] != "push" || args[1] != "origin" || args[2] != "refs/tags/v1.0.0" {
 				t.Errorf("unexpected command: %s %v", name, args)
 			}
 			return exec.Command("true")
@@ -662,4 +664,28 @@ func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 			t.Error("GetModifiedFiles() expected error")
 		}
 	})
+}
+
+func TestOSGitTagOperations_TagExists_RefusedName(t *testing.T) {
+	ops := NewOSGitTagOperations()
+	names := []string{
+		"",
+		"--format=x/v1.0.6",
+		"-d/v1.0.6",
+		".github/tool/v1.0.6",
+		"../cobra/v1.0.6",
+		"x..y/v1.0.6",
+		"a~b/v1.0.6",
+		"app[1]/v1.0.6",
+		"my app/v1.0.6",
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			_, err := ops.TagExists(t.Context(), name)
+			if err == nil || !strings.Contains(err.Error(), "not a valid tag name") {
+				t.Errorf("got error %v, want %q", err, "not a valid tag name")
+			}
+		})
+	}
 }

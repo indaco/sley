@@ -60,6 +60,27 @@ func TestRegression_BumpModuleTagPrefix(t *testing.T) {
 		}
 	})
 
+	// The bump must not stage a version file that git ignores.
+	t.Run("auto with ignored version file", func(t *testing.T) {
+		dir := t.TempDir()
+		initTagPrefixRepo(t, dir, map[string]string{
+			".sley.yaml": tagPrefixConfig,
+			".gitignore": ".version\n",
+			".version":   "1.0.0\n",
+		})
+
+		out, err := runSley(t, dir, "bump", "auto", "--label", "patch", "--path", ".version")
+		if err != nil {
+			t.Fatalf("bump failed: %v, output: %s", err, out)
+		}
+		if got := gitOutput(t, dir, "tag"); got != "v1.0.1" {
+			t.Errorf("tags: got %q, want %q", got, "v1.0.1")
+		}
+	})
+}
+
+// The check before the write must use the tag name of the module.
+func TestRegression_BumpModuleTagPrefix_ExistingTags(t *testing.T) {
 	// Each command path must check the tag of the module before the write.
 	for name, args := range map[string][]string{
 		"module tag exists":               {"patch", "--module", "cobra"},
@@ -87,25 +108,68 @@ func TestRegression_BumpModuleTagPrefix(t *testing.T) {
 		stageVersion(t, dir, "cobra/.version", "1.0.5")
 
 		if out, err := runSley(t, dir, "bump", "patch", "--module", "cobra"); err != nil {
-			t.Errorf("bump failed: %v, output: %s", err, out)
-		}
-	})
-
-	// The bump must not stage a version file that git ignores.
-	t.Run("auto with ignored version file", func(t *testing.T) {
-		dir := t.TempDir()
-		initTagPrefixRepo(t, dir, map[string]string{
-			".sley.yaml": tagPrefixConfig,
-			".gitignore": ".version\n",
-			".version":   "1.0.0\n",
-		})
-
-		out, err := runSley(t, dir, "bump", "auto", "--label", "patch", "--path", ".version")
-		if err != nil {
 			t.Fatalf("bump failed: %v, output: %s", err, out)
 		}
-		if got := gitOutput(t, dir, "tag"); got != "v1.0.1" {
-			t.Errorf("tags: got %q, want %q", got, "v1.0.1")
+		want := "cobra/v1.0.6\nv1.0.6"
+		if got := gitOutput(t, dir, "tag"); got != want {
+			t.Errorf("tags: got %q, want %q", got, want)
+		}
+	})
+}
+
+// The tag name comes from a directory name, so git can refuse or misread it.
+func TestRegression_BumpModuleTagPrefix_UnsafeNames(t *testing.T) {
+	// A tag name that git refuses must stop the bump before the write.
+	for _, module := range []string{".github/tool", "--format=x", "x..y"} {
+		t.Run("refused tag name "+module, func(t *testing.T) {
+			dir := t.TempDir()
+			initTagPrefixRepo(t, dir, map[string]string{
+				".sley.yaml":         tagPrefixConfig,
+				module + "/.version": "1.0.0\n",
+			})
+			stageVersion(t, dir, module+"/.version", "1.0.5")
+
+			assertBumpRefused(t, dir, dir, module+"/.version", "1.0.5", "patch", "--path="+module+"/.version")
+		})
+	}
+
+	// From a symlinked directory, a physical path gives a name with "..".
+	for _, command := range [][]string{{"patch"}, {"auto", "--label", "patch"}} {
+		t.Run("refused tag name from symlink, "+command[0], func(t *testing.T) {
+			dir := setupTagPrefixRepo(t)
+			stageVersion(t, dir, "cobra/.version", "1.0.5")
+			physical, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(physical, link); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+
+			command = append(command, "--path", filepath.Join(physical, "cobra", ".version"))
+			assertBumpRefused(t, dir, link, "cobra/.version", "1.0.5", command...)
+		})
+	}
+
+	// A "+" at the start of a refspec forces the push of a different tag.
+	t.Run("push of a tag name with plus", func(t *testing.T) {
+		remote := t.TempDir()
+		gitOutput(t, remote, "init", "-q", "--bare")
+		dir := t.TempDir()
+		initTagPrefixRepo(t, dir, map[string]string{
+			".sley.yaml":      tagPrefixConfig + "    push: true\n",
+			"+cobra/.version": "1.0.0\n",
+		})
+		gitOutput(t, dir, "remote", "add", "origin", remote)
+		gitOutput(t, dir, "tag", "cobra/v1.0.6")
+		stageVersion(t, dir, "+cobra/.version", "1.0.5")
+
+		if out, err := runSley(t, dir, "bump", "patch", "--path", "+cobra/.version"); err != nil {
+			t.Fatalf("bump failed: %v, output: %s", err, out)
+		}
+		if got := gitOutput(t, remote, "tag"); got != "+cobra/v1.0.6" {
+			t.Errorf("remote tags: got %q, want %q", got, "+cobra/v1.0.6")
 		}
 	})
 }
@@ -152,12 +216,32 @@ func initTagPrefixRepo(t *testing.T, dir string, files map[string]string) {
 	gitOutput(t, dir, "commit", "-qm", "init")
 }
 
+// assertBumpRefused runs a bump in workdir and checks that dir did not change.
+func assertBumpRefused(t *testing.T, dir, workdir, file, version string, args ...string) {
+	t.Helper()
+	head := gitOutput(t, dir, "rev-parse", "HEAD")
+
+	out, err := runSley(t, workdir, append([]string{"bump"}, args...)...)
+	if err == nil || !strings.Contains(out, "not a valid tag name") {
+		t.Errorf("got error %v, output %q, want %q", err, out, "not a valid tag name")
+	}
+	got, readErr := os.ReadFile(filepath.Join(dir, file))
+	if readErr != nil || strings.TrimSpace(string(got)) != version {
+		t.Errorf("version: got %q (error %v), want %q", got, readErr, version)
+	}
+	if now := gitOutput(t, dir, "rev-parse", "HEAD"); now != head {
+		t.Errorf("HEAD: got %s, want %s", now, head)
+	}
+}
+
+// stageVersion stages a changed version file. A bump with a clean, tracked
+// version file fails for a different reason: the path loses its first character.
 func stageVersion(t *testing.T, dir, file, version string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, file), []byte(version+"\n"), 0o644); err != nil {
 		t.Fatalf("failed to write %s: %v", file, err)
 	}
-	gitOutput(t, dir, "add", file)
+	gitOutput(t, dir, "add", "--", file)
 }
 
 func gitOutput(t *testing.T, dir string, args ...string) string {

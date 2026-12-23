@@ -78,6 +78,12 @@ func (g *OSGitTagOperations) CreateSignedTag(ctx context.Context, name, message,
 }
 
 func (g *OSGitTagOperations) TagExists(ctx context.Context, name string) (bool, error) {
+	// git refuses such a name only after the release commit, or reads a leading
+	// "-" as an option. A refused name is never in the tag list.
+	if strings.HasPrefix(name, "-") || g.execCommandContext(ctx, "git", "check-ref-format", "refs/tags/"+name).Run() != nil {
+		return false, fmt.Errorf("%q is not a valid tag name", name)
+	}
+
 	cmd := g.execCommandContext(ctx, "git", "tag", "-l", name)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -114,7 +120,8 @@ func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
 }
 
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", name)
+	// A leading "+" in a short name forces the push
+	cmd := g.execCommandContext(ctx, "git", "push", "origin", "refs/tags/"+name)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
