@@ -2,7 +2,6 @@ package bump
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,7 +12,6 @@ import (
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/releasegate"
 
-	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
@@ -1054,9 +1052,9 @@ func TestBumpAuto_ValidatesAfterPreBumpHooks(t *testing.T) {
 	}
 }
 
-// A failed write must start the restore. Here the restore fails too, and the
-// error shows that sley tried it.
+// A failed write must start the restore.
 func TestBumpAuto_RestoresWhenTheWriteFails(t *testing.T) {
+	skipForRoot(t)
 	dir := t.TempDir()
 	versionPath := testutils.WriteTempVersionFile(t, dir, "1.2.0")
 	cfg := &config.Config{
@@ -1070,8 +1068,8 @@ func TestBumpAuto_RestoresWhenTheWriteFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "failed to save version") {
 		t.Fatalf("bump auto: got error %v, want a save error", err)
 	}
-	if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || !strings.Contains(err.Error(), "restore") {
-		t.Errorf("bump auto: got error %v (%v), want a restore error too", err, fileErr)
+	if got := testutils.ReadTempVersionFile(t, dir); got != "1.2.0" {
+		t.Errorf(".version: got %q, want %q", got, "1.2.0")
 	}
 }
 

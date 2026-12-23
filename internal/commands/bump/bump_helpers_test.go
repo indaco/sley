@@ -467,7 +467,7 @@ func TestSnapshotVersionFiles_KeepsTheMode(t *testing.T) {
 	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
 		t.Fatalf("failed to write the version file: %v", err)
 	}
-	if err := os.Chmod(path, 0o664); err != nil {
+	if err := os.Chmod(path, 0o666); err != nil {
 		t.Fatalf("failed to set the mode: %v", err)
 	}
 	restore, err := snapshotVersionFiles(path)
@@ -484,8 +484,36 @@ func TestSnapshotVersionFiles_KeepsTheMode(t *testing.T) {
 	}
 
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o664 {
-		t.Errorf("mode: got %v (error %v), want -rw-rw-r--", info, err)
+	if err != nil || info.Mode().Perm() != 0o666 {
+		t.Errorf("mode: got %v (error %v), want -rw-rw-rw-", info, err)
+	}
+}
+
+// A hook can leave a version file read-only.
+func TestSnapshotVersionFiles_RestoresAReadOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.WriteFile(path, []byte("2.0.0\n"), 0o600), os.Chmod(path, 0o400)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("content: got %q (error %v), want %q", data, err, "1.2.3\n")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("mode: got %v (error %v), want -rw-------", info, err)
 	}
 }
 
