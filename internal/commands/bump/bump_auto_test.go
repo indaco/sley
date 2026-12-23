@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/indaco/sley/internal/plugins/dependencycheck"
+
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
@@ -867,5 +869,85 @@ func TestBumpAuto_InferredMinorBump_WithTagManager(t *testing.T) {
 	want := "1.1.0"
 	if got != want {
 		t.Errorf("expected inferred minor bump %q, got %q", want, got)
+	}
+}
+
+// A pre-bump hook can leave a sync file that sley refuses. The bump must stop
+// before it changes the version file or another sync file.
+func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
+	tests := []struct {
+		name        string
+		hookVersion string // the version that the hook writes to .version
+		wantVersion string
+	}{
+		{name: "hook changes a sync file", wantVersion: "1.2.3"},
+		{name: "hook also changes the version", hookVersion: "2.0.0", wantVersion: "2.0.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			versionPath := testutils.WriteTempVersionFile(t, tmpDir, "1.2.3")
+			jsonPath := filepath.Join(tmpDir, "a.json")
+			chartPath := filepath.Join(tmpDir, "chart.yaml")
+			const jsonContent = `{"version":"1.2.3"}` + "\n"
+			const refused = "v: &v 1.2.3\nversion: *v\n"
+
+			script := "#!/bin/sh\nread input\nprintf 'v: &v 1.2.3\\nversion: *v\\n' > '" + chartPath + "'\n"
+			if tt.hookVersion != "" {
+				script += "echo " + tt.hookVersion + " > '" + versionPath + "'\n"
+			}
+			script += `echo '{"success": true}'` + "\n"
+
+			for path, content := range map[string]string{
+				jsonPath:  jsonContent,
+				chartPath: "version: 1.2.3\n",
+				filepath.Join(tmpDir, "extension.yaml"): "name: ext\nversion: 1.0.0\ndescription: d\nauthor: a\n" +
+					"repository: https://github.com/test/test\nentry: hook.sh\nhooks:\n  - pre-bump\n",
+			} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatalf("failed to write %s: %v", path, err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(tmpDir, "hook.sh"), []byte(script), 0o700); err != nil {
+				t.Fatalf("failed to write the hook: %v", err)
+			}
+
+			registry := plugins.NewPluginRegistry()
+			checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+				Enabled:  true,
+				AutoSync: true,
+				Files: []dependencycheck.FileConfig{
+					{Path: jsonPath, Format: "json", Field: "version"},
+					{Path: chartPath, Format: "yaml", Field: "version"},
+				},
+			})
+			if err := registry.RegisterDependencyChecker(checker); err != nil {
+				t.Fatalf("failed to register dependency checker: %v", err)
+			}
+			cfg := &config.Config{
+				Path:       versionPath,
+				Extensions: []config.ExtensionConfig{{Name: "ext", Path: tmpDir, Enabled: true}},
+			}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+			err := appCli.Run(t.Context(), []string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"})
+
+			if err == nil || !strings.Contains(err.Error(), "cannot write version to "+chartPath) {
+				t.Errorf("bump auto: got error %v, want the chart refused", err)
+			}
+			if got := testutils.ReadTempVersionFile(t, tmpDir); got != tt.wantVersion {
+				t.Errorf(".version: got %q, want %q", got, tt.wantVersion)
+			}
+			for path, want := range map[string]string{jsonPath: jsonContent, chartPath: refused} {
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("failed to read %s: %v", path, err)
+				}
+				if string(got) != want {
+					t.Errorf("%s: got %q, want %q", path, got, want)
+				}
+			}
+		})
 	}
 }

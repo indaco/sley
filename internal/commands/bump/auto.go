@@ -225,6 +225,10 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 		if updatedVersion.String() != current.String() {
 			next = updatedVersion
 		}
+		// A hook can change a sync file after the first check.
+		if err := operations.CheckDependencies(registry); err != nil {
+			return err
+		}
 	}
 
 	if err := semver.SaveVersion(path, next); err != nil {
