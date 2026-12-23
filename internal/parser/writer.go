@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -57,6 +58,12 @@ func (w *Writer) writeJSON(ctx context.Context, path, field, version string) err
 	data, err := w.fs.ReadFile(ctx, path)
 	if err != nil {
 		return fmt.Errorf("failed to read file %q: %w", path, err)
+	}
+
+	// sjson does not validate its input, and can drop the content of an invalid file.
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return fmt.Errorf("failed to parse JSON in %q: %w", path, err)
 	}
 
 	// Use sjson to update only the specified field, preserving structure and field order
