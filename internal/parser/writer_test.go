@@ -645,6 +645,42 @@ func TestWriter_WriteJSON_KeepsValidFile(t *testing.T) {
 			want:    `{"version": "2.0.0", "n": 1e999}` + "\n",
 		},
 		{
+			name:    "empty key",
+			content: `{"packages": {"": {"version": "1.0.0"}}}` + "\n",
+			field:   "packages..version",
+			want:    `{"packages": {"": {"version": "2.0.0"}}}` + "\n",
+		},
+		{
+			name:    "escaped dot",
+			content: `{"a.b": {"version": "1.0.0"}}` + "\n",
+			field:   `a\.b.version`,
+			want:    `{"a.b": {"version": "2.0.0"}}` + "\n",
+		},
+		{
+			name:    "every array element",
+			content: `{"p": [{"v": "1.0.0"}, {"v": "1.0.0"}]}` + "\n",
+			field:   "p.#.v",
+			want:    `{"p": [{"v": "2.0.0"}, {"v": "2.0.0"}]}` + "\n",
+		},
+		{
+			name:    "appended array element",
+			content: `{"v": ["1.0.0"]}` + "\n",
+			field:   "v.-1",
+			want:    `{"v": ["1.0.0","2.0.0"]}` + "\n",
+		},
+		{
+			name:    "null target",
+			content: `{"version": null}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0"}` + "\n",
+		},
+		{
+			name:    "version is already current",
+			content: `{"version": "2.0.0"}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0"}` + "\n",
+		},
+		{
 			name:    "missing field",
 			content: `{"name": "app"}` + "\n",
 			field:   "version",
@@ -665,6 +701,43 @@ func TestWriter_WriteJSON_KeepsValidFile(t *testing.T) {
 			got, _ := fs.GetFile("/package.json")
 			if string(got) != tt.want {
 				t.Errorf("file: got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteJSON_FieldDoesNotFit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{name: "string root", content: `"1.2.0"`, field: "version"},
+		{name: "number root", content: `42`, field: "version"},
+		{name: "boolean root", content: `true`, field: "version"},
+		{name: "null root", content: `null`, field: "version"},
+		{name: "string parent", content: `{"package": "app"}`, field: "package.version"},
+		{name: "null parent", content: `{"package": null}`, field: "package.version"},
+		{name: "scalar array element", content: `{"pkgs": ["app"]}`, field: "pkgs.0.version"},
+		{name: "object target", content: `{"version": {"major": 1}}`, field: "version"},
+		{name: "array target", content: `{"version": [1, 2]}`, field: "version"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: tt.field}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), "does not fit") {
+				t.Errorf("Write(): got error %v, want a field that does not fit", err)
+			}
+			if got, _ := fs.GetFile("/package.json"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
 			}
 		})
 	}

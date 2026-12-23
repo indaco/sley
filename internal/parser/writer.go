@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,25 +52,9 @@ func (w *Writer) Write(ctx context.Context, cfg FileConfig, version string) erro
 
 // writeJSON writes a version to a JSON file using sjson to preserve formatting.
 func (w *Writer) writeJSON(ctx context.Context, path, field, version string) error {
-	if field == "" {
-		return fmt.Errorf("field is required for JSON format")
-	}
-
-	data, err := w.fs.ReadFile(ctx, path)
+	updated, err := w.updateJSON(ctx, path, field, version)
 	if err != nil {
-		return fmt.Errorf("failed to read file %q: %w", path, err)
-	}
-
-	// sjson does not validate its input, and can drop the content of an invalid file.
-	var parsed json.RawMessage
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return fmt.Errorf("failed to parse JSON in %q: %w", path, err)
-	}
-
-	// Use sjson to update only the specified field, preserving structure and field order
-	updated, err := sjson.SetBytes(data, field, version)
-	if err != nil {
-		return fmt.Errorf("failed to set version in %q: %w", path, err)
+		return err
 	}
 
 	// Ensure trailing newline
@@ -82,6 +67,90 @@ func (w *Writer) writeJSON(ctx context.Context, path, field, version string) err
 	}
 
 	return nil
+}
+
+// updateJSON returns the content of the file with the new version. It does not write.
+func (w *Writer) updateJSON(ctx context.Context, path, field, version string) ([]byte, error) {
+	if field == "" {
+		return nil, fmt.Errorf("field is required for JSON format")
+	}
+
+	data, err := w.fs.ReadFile(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %q: %w", path, err)
+	}
+
+	// sjson does not validate its input, and can drop the content of an invalid file.
+	before, err := decodeJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse JSON in %q: %w", path, err)
+	}
+
+	// Use sjson to update only the specified field, preserving structure and field order
+	updated, err := sjson.SetBytes(data, field, version)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set version in %q: %w", path, err)
+	}
+
+	// sjson also replaces a value of the wrong shape, and drops its content.
+	after, err := decodeJSON(updated)
+	if err != nil || !keepsContent(before, after) {
+		return nil, fmt.Errorf("field %q does not fit the content of %q", field, path)
+	}
+
+	return updated, nil
+}
+
+// decodeJSON parses a full JSON document. Numbers stay as text, so any size is valid.
+func decodeJSON(data []byte) (any, error) {
+	// Unmarshal rejects data after the document, which a Decoder accepts.
+	var raw json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	var value any
+	err := dec.Decode(&value)
+	return value, err
+}
+
+// keepsContent reports whether after has all the keys and elements of before,
+// with each object and array still an object or array.
+func keepsContent(before, after any) bool {
+	switch old := before.(type) {
+	case map[string]any:
+		object, ok := after.(map[string]any)
+		if !ok {
+			return false
+		}
+		for key, value := range old {
+			next, ok := object[key]
+			if !ok || !keepsContent(value, next) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		array, ok := after.([]any)
+		if !ok || len(array) < len(old) {
+			return false
+		}
+		for i, value := range old {
+			if !keepsContent(value, array[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		switch after.(type) {
+		case map[string]any, []any:
+			return false
+		}
+		return true
+	}
 }
 
 // writeYAML writes a version to a YAML file.
