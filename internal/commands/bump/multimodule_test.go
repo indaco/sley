@@ -570,6 +570,7 @@ func TestBumpAutoAll_RestoresKeptVersionsWhenAWriteFails(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			skipForRoot(t)
 			dir, _, err := runAutoAll(t, plugins.NewPluginRegistry(), tt.hook)
 
 			if err == nil || !strings.Contains(err.Error(), "module(s) failed") {
@@ -577,6 +578,40 @@ func TestBumpAutoAll_RestoresKeptVersionsWhenAWriteFails(t *testing.T) {
 			}
 			checkModules(t, dir, tt.wantA, "1.2.0")
 		})
+	}
+}
+
+// The output must agree with the files after a restore.
+func TestBumpAutoAll_ReportsARestoredModuleAsNotWritten(t *testing.T) {
+	const hook = "echo 1.4.0 > ma/.version; chmod 400 mb/.version"
+
+	t.Run("json", func(t *testing.T) {
+		skipForRoot(t)
+		_, out, _ := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--format", "json")
+
+		if !strings.Contains(out, "Restored") || strings.Index(out, "Restored") > strings.Index(out, "{") {
+			t.Errorf("output: got %q, want the restore before the results", out)
+		}
+		if strings.Contains(out, "1.4.0") || strings.Contains(out, `"success": true`) {
+			t.Errorf("output: got %q, want no written module", out)
+		}
+	})
+
+	t.Run("quiet", func(t *testing.T) {
+		skipForRoot(t)
+		_, out, _ := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--quiet")
+
+		if !strings.Contains(out, "0 succeeded, 2 failed") {
+			t.Errorf("output: got %q, want 0 succeeded, 2 failed", out)
+		}
+	})
+}
+
+// skipForRoot skips a test that needs a write to a read-only file to fail.
+func skipForRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only file")
 	}
 }
 
@@ -669,5 +704,10 @@ func TestBumpAutoAll_GivesALaterHookTheKeptVersion(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
 	if len(lines) != 2 || !strings.Contains(lines[1], `"version":"1.4.0"`) {
 		t.Errorf("input of the second hook: got %q, want version 1.4.0", lines)
+	}
+	for _, want := range []string{`"previous_version":"1.2.0"`, `"bump_type":"auto"`} {
+		if len(lines) == 2 && !strings.Contains(lines[1], want) {
+			t.Errorf("input of the second hook: got %q, want %s", lines[1], want)
+		}
 	}
 }

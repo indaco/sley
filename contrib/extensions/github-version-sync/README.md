@@ -215,7 +215,7 @@ Create a token at: https://github.com/settings/tokens
 
 ### "Version not changing"
 
-Use `sley bump auto`: it writes the version that the extension sets. `bump patch`, `minor` and `major` increment that version.
+Use `sley bump auto`: it writes a version that the extension sets, if that version differs from the current version. `bump patch`, `minor` and `major` increment that version.
 
 ### Using with jq/jaq vs without
 

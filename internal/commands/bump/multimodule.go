@@ -2,6 +2,7 @@ package bump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,6 +69,14 @@ func runMultiModuleBump(
 		_ = err
 	}
 
+	// Restore before the output: it must agree with the files.
+	var failure error
+	if workspace.HasErrors(results) {
+		// A retry must get the version of a hook again, not bump it.
+		failure = restoreKept(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)))
+		markRestored(results, operation)
+	}
+
 	// Format and display results
 	format := cmd.String("format")
 	quiet := cmd.Bool("quiet")
@@ -82,15 +91,25 @@ func runMultiModuleBump(
 	}
 
 	// Return error if any failures occurred during version bumps
-	if workspace.HasErrors(results) {
-		// A retry must get the version of a hook again, not bump it.
-		return restoreKept(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)))
+	if failure != nil {
+		return failure
 	}
 
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
 	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
+}
+
+// markRestored reports each restored module as not written.
+func markRestored(results []workspace.ExecutionResult, op *operations.BumpOperation) {
+	for i, result := range results {
+		if result.Success && result.Module != nil && op.Keeps(result.Module.Path) {
+			results[i].Success = false
+			results[i].NewVersion = ""
+			results[i].Error = errors.New("not written: a different module failed")
+		}
+	}
 }
 
 // runPerModulePostBump executes post-bump actions, extension hooks, and commit/tag
@@ -184,13 +203,13 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 
 		// The hook of an earlier module can set this version. Then this hook must
 		// get the version that sley writes.
-		next := result.NewVersion
-		if keepHookVersion && result.PreviousVersion.String() != mod.CurrentVersion {
-			next = result.PreviousVersion
+		next, previous, hookBumpType := result.NewVersion, result.PreviousVersion.String(), bumpTypeStr
+		if keepHookVersion && previous != mod.CurrentVersion {
+			next, previous, hookBumpType = result.PreviousVersion, mod.CurrentVersion, string(operations.BumpAuto)
 		}
 
 		// Pre-bump extension hooks (may modify .version file)
-		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, next.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
+		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, next.String(), previous, hookBumpType, skipHooks); err != nil {
 			return nil, fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
 		}
 	}
