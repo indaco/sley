@@ -419,19 +419,29 @@ func recordAuditLogEntry(registry *plugins.PluginRegistry, version, previousVers
 // It keeps bytes, because a parsed version loses the newline state.
 func snapshotVersionFiles(paths ...string) (func(cause error) error, error) {
 	saved := make([][]byte, len(paths))
+	modes := make([]os.FileMode, len(paths))
 	for i, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, apperrors.WrapFile("read", path, err)
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, apperrors.WrapFile("read", path, err)
 		}
-		saved[i] = data
+		saved[i], modes[i] = data, info.Mode().Perm()
 	}
 	return func(cause error) error {
 		for i, path := range paths {
 			if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, saved[i]) {
 				continue
 			}
-			if err := os.WriteFile(path, saved[i], semver.VersionFilePerm); err != nil {
+			err := os.WriteFile(path, saved[i], modes[i])
+			if err == nil {
+				// The umask applies to a file that WriteFile creates.
+				err = os.Chmod(path, modes[i])
+			}
+			if err != nil {
 				cause = errors.Join(cause, apperrors.WrapFile("restore", path, err))
 				continue
 			}

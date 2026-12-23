@@ -172,7 +172,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 	}
 
 	// All hooks run before the first validation: the hook of one module can
-	// change the version of a different module.
+	// change the version of a different selected module.
 	for _, mod := range modules {
 		effectiveCfg := resolveModuleConfig(cfg, deriveModulePath(mod.RelPath), mod.Dir)
 

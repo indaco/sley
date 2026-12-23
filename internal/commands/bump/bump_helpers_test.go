@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/apperrors"
+	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
@@ -408,15 +409,26 @@ func TestSnapshotVersionFiles_ReadError(t *testing.T) {
 
 // Without a copy of the version files, sley cannot restore them. No hook runs.
 func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing")
+	// A missing file fails at Stat, and a directory fails at ReadFile.
+	for name, path := range map[string]string{"missing": filepath.Join(t.TempDir(), "missing"), "directory": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "ran")
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'")}}
+			registry := plugins.NewPluginRegistry()
 
-	_, _, singleErr := runAutoPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), path, semver.SemVersion{}, semver.SemVersion{}, true)
-	_, multiErr := runPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), nil, []*workspace.Module{{Path: path}}, "auto", true, true)
+			_, _, singleErr := runAutoPreBumpPhase(t.Context(), cfg, registry, path, semver.SemVersion{}, semver.SemVersion{}, false)
+			_, multiErr := runPreBumpPhase(t.Context(), cfg, registry, nil, []*workspace.Module{{Path: path}}, "auto", false, true)
 
-	for name, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
-		if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {
-			t.Errorf("%s: got error %v, want a read error", name, err)
-		}
+			for mode, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
+				if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {
+					t.Errorf("%s: got error %v, want a read error", mode, err)
+				}
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Errorf("marker: got error %v, want no hook run", err)
+			}
+		})
 	}
 }
 
@@ -444,5 +456,33 @@ func TestSnapshotVersionFiles_ContinuesAfterAFailedRestore(t *testing.T) {
 	}
 	if data, err := os.ReadFile(changed); err != nil || string(data) != "1.2.3\n" {
 		t.Errorf("%s: got %q (error %v), want %q", changed, data, err, "1.2.3\n")
+	}
+}
+
+// A deleted file comes back with the mode that it had.
+func TestSnapshotVersionFiles_KeepsTheMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	if err := os.Chmod(path, 0o664); err != nil {
+		t.Fatalf("failed to set the mode: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("failed to delete the version file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o664 {
+		t.Errorf("mode: got %v (error %v), want -rw-rw-r--", info, err)
 	}
 }
