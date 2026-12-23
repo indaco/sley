@@ -73,8 +73,7 @@ func runMultiModuleBump(
 	var failure error
 	if workspace.HasErrors(results) {
 		// A retry must get the version of a hook again, not bump it.
-		failure = restoreKept(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)))
-		markRestored(results, operation)
+		failure = restoreKept(results)
 	}
 
 	// Format and display results
@@ -101,10 +100,10 @@ func runMultiModuleBump(
 	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
 }
 
-// markRestored reports each restored module as not written.
-func markRestored(results []workspace.ExecutionResult, op *operations.BumpOperation) {
+// markRestored reports the module at path as not written.
+func markRestored(results []workspace.ExecutionResult, path string) {
 	for i, result := range results {
-		if result.Success && result.Module != nil && op.Keeps(result.Module.Path) {
+		if result.Success && result.Module != nil && result.Module.Path == path {
 			results[i].Success = false
 			results[i].NewVersion = ""
 			results[i].Error = errors.New("not written: a different module failed")
@@ -168,7 +167,7 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 // With keepHookVersion, a version that a hook sets is written without a bump.
 // The returned function restores the files of these modules after a failed write.
 // A failed post-bump step restores nothing: the new versions are in use then.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(cause error) error, err error) {
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(results []workspace.ExecutionResult) error, err error) {
 	// A refused bump must not leave the version of a hook: a retry finds no
 	// change then, and bumps that version again.
 	restores := make([]func(error) error, len(modules))
@@ -228,21 +227,25 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 			op.KeepVersion(mod.Path)
 		}
 
-		// The preview of the first loop parsed this file before the hooks ran.
-		before, _ := semver.ParseVersion(mod.CurrentVersion)
-
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod.Path, bumpTypeStr, before, next)); err != nil {
+		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next)); err != nil {
 			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}
-	return func(cause error) error {
+	return func(results []workspace.ExecutionResult) error {
+		var restoreErrs error
 		for i, mod := range modules {
-			if op.Keeps(mod.Path) {
-				cause = restores[i](cause)
+			if !op.Keeps(mod.Path) {
+				continue
 			}
+			if err := restores[i](nil); err != nil {
+				restoreErrs = errors.Join(restoreErrs, err)
+				continue
+			}
+			markRestored(results, mod.Path)
 		}
-		return cause
+		// Count after the loop: a restored module counts as failed.
+		return errors.Join(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)), restoreErrs)
 	}, nil
 }
 
@@ -256,10 +259,12 @@ func moduleBumpType(op *operations.BumpOperation, path, runType string) string {
 }
 
 // policyBumpType returns the bump type that the version rules check. For a kept
-// version, it is the step that the hook made.
-func policyBumpType(op *operations.BumpOperation, path, runType string, before, next semver.SemVersion) string {
+// version, it is the step that the hook made. A file that had no readable version
+// before the hooks has no step: the hook of an earlier module repaired it.
+func policyBumpType(op *operations.BumpOperation, mod *workspace.Module, runType string, next semver.SemVersion) string {
+	before, err := semver.ParseVersion(mod.CurrentVersion)
 	switch {
-	case !op.Keeps(path):
+	case !op.Keeps(mod.Path) || err != nil:
 		return runType
 	case next.Major != before.Major:
 		return string(operations.BumpMajor)

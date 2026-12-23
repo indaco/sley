@@ -2,6 +2,7 @@ package bump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,9 +10,12 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
+	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/auditlog"
 	"github.com/indaco/sley/internal/plugins/versionvalidator"
+	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
 	"github.com/indaco/sley/internal/workspace"
 	"github.com/urfave/cli/v3"
@@ -587,7 +591,11 @@ func TestBumpAutoAll_ReportsARestoredModuleAsNotWritten(t *testing.T) {
 
 	t.Run("json", func(t *testing.T) {
 		skipForRoot(t)
-		_, out, _ := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--format", "json")
+		_, out, err := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--format", "json")
+
+		if err == nil || !strings.Contains(err.Error(), "2 module(s) failed") || !strings.Contains(out, `"error_count": 2`) {
+			t.Errorf("got error %v and output %q, want 2 failed modules in both", err, out)
+		}
 
 		if !strings.Contains(out, "Restored") || strings.Index(out, "Restored") > strings.Index(out, "{") {
 			t.Errorf("output: got %q, want the restore before the results", out)
@@ -599,7 +607,11 @@ func TestBumpAutoAll_ReportsARestoredModuleAsNotWritten(t *testing.T) {
 
 	t.Run("quiet", func(t *testing.T) {
 		skipForRoot(t)
-		_, out, _ := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--quiet")
+		_, out, err := runAutoAll(t, plugins.NewPluginRegistry(), hook, "--quiet")
+
+		if err == nil || !strings.Contains(err.Error(), "2 module(s) failed") {
+			t.Errorf("got error %v, want 2 failed modules", err)
+		}
 
 		if !strings.Contains(out, "0 succeeded, 2 failed") {
 			t.Errorf("output: got %q, want 0 succeeded, 2 failed", out)
@@ -692,7 +704,7 @@ func TestBumpAutoAll_WarnsThatMetaIsNotAppliedToAKeptModule(t *testing.T) {
 // The hook of a later module must get the version that sley writes.
 func TestBumpAutoAll_GivesALaterHookTheKeptVersion(t *testing.T) {
 	dir, _, err := runAutoAll(t, plugins.NewPluginRegistry(),
-		`echo "$input" >> log; if [ ! -f ran ]; then echo 1.4.0 > ma/.version; echo 1.4.0 > mb/.version; touch ran; fi`)
+		`echo "$input" >> log; if [ ! -f ran ]; then echo 1.4.0 > ma/.version; echo 1.4.0 > mb/.version; touch ran; fi`, "--label", "minor")
 
 	if err != nil {
 		t.Fatalf("bump auto: got error %v, want no error", err)
@@ -754,5 +766,62 @@ func TestBumpAutoAll_ChecksPolicyWithTheStepOfAKeptVersion(t *testing.T) {
 			}
 			checkModules(t, dir, "1.2.0", "1.2.0")
 		})
+	}
+}
+
+// A module without a readable version before the hooks has no step to check.
+func TestBumpAutoAll_ChecksNoStepForARepairedVersionFile(t *testing.T) {
+	registry := plugins.NewPluginRegistry()
+	validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
+		Enabled: true,
+		Rules:   []versionvalidator.Rule{{Type: versionvalidator.RuleNoMajorBump, Enabled: true}},
+	})
+	if err := registry.RegisterVersionValidator(validator); err != nil {
+		t.Fatalf("failed to register the validator: %v", err)
+	}
+	dir := t.TempDir()
+	setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0", "mb": "bad"})
+	t.Chdir(dir)
+	// The hook of ma runs first and repairs the file of mb.
+	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 2.0.0 > '"+dir+"/mb/.version'")}}
+	app := buildMultiModuleCLI(cfg, registry)
+	app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+
+	err := app.Run(t.Context(), []string{"sley", "bump", "auto", "--all"})
+
+	// The post-bump step can fail for this module. The policy must not.
+	if err != nil && strings.Contains(err.Error(), "not allowed by policy") {
+		t.Fatalf("bump auto: got error %v, want no policy refusal", err)
+	}
+	checkModules(t, dir, "1.2.1", "2.0.0")
+}
+
+// A module whose restore fails keeps its result: its file was not restored.
+func TestRunPreBumpPhase_ReportsAFailedRestore(t *testing.T) {
+	dir := t.TempDir()
+	setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0"})
+	path := filepath.Join(dir, "ma", ".version")
+	mod := &workspace.Module{Name: "ma", Path: path, CurrentVersion: "1.2.0"}
+	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 1.4.0 > '"+path+"'")}}
+	op := operations.NewBumpOperation(core.NewOSFileSystem(), semver.NewDefaultBumper(), operations.BumpAuto, "", "", false)
+	restoreKept, err := runPreBumpPhase(t.Context(), cfg, plugins.NewPluginRegistry(), op, []*workspace.Module{mod}, "auto", false, true)
+	if err != nil {
+		t.Fatalf("runPreBumpPhase: got error %v", err)
+	}
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+	results := []workspace.ExecutionResult{
+		{Module: mod, Success: true, NewVersion: "1.4.0"},
+		{Module: &workspace.Module{Name: "mb"}, Error: errors.New("write failed")},
+	}
+
+	got := restoreKept(results)
+
+	if !strings.Contains(got.Error(), "1 module(s) failed") || !strings.Contains(got.Error(), path) {
+		t.Errorf("restoreKept: got error %v, want 1 failed module and the restore error", got)
+	}
+	if !results[0].Success || results[0].NewVersion != "1.4.0" {
+		t.Errorf("result of ma: got %+v, want it unchanged", results[0])
 	}
 }

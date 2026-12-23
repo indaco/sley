@@ -517,6 +517,57 @@ func TestSnapshotVersionFiles_RestoresAReadOnlyFile(t *testing.T) {
 	}
 }
 
+// A version file can be read-only before the hooks.
+func TestSnapshotVersionFiles_RestoresAFileThatWasReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o400); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.Chmod(path, 0o600), os.WriteFile(path, []byte("2.0.0\n"), 0o600), os.Chmod(path, 0o400)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+	cause := errors.New("refused")
+
+	if got := restore(cause); got.Error() != cause.Error() {
+		t.Errorf("restore: got error %v, want only the cause", got)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("content: got %q (error %v), want %q", data, err, "1.2.3\n")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o400 {
+		t.Errorf("mode: got %v (error %v), want -r--------", info, err)
+	}
+}
+
+// The restore must not change a directory that took the place of the file.
+func TestSnapshotVersionFiles_LeavesADirectoryAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".version")
+	if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatalf("failed to change the file: %v", err)
+	}
+
+	if got := restore(errors.New("refused")); !strings.Contains(got.Error(), "restore") {
+		t.Errorf("restore: got error %v, want a restore error", got)
+	}
+
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("mode: got %v (error %v), want drwx------", info, err)
+	}
+}
+
 // A version file that sley cannot read before the hooks stops the bump.
 func TestPreBumpPhase_StopsOnAnUnreadableVersion(t *testing.T) {
 	dir := t.TempDir()

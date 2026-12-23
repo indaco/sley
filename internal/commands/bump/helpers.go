@@ -447,22 +447,21 @@ func snapshotVersionFiles(paths ...string) (func(cause error) error, error) {
 }
 
 // restoreFile writes data to path and gives the file its mode again. It changes
-// the mode only if necessary: only the owner of a file can do that.
+// the mode only if necessary: only the owner of a file can do that. It does not
+// change the mode of a directory that took the place of the file.
 func restoreFile(path string, data []byte, mode os.FileMode) error {
-	hasOtherMode := func() bool {
+	hasOtherMode := func(want os.FileMode) bool {
 		info, err := os.Stat(path)
-		return err == nil && info.Mode().Perm() != mode
+		return err == nil && info.Mode().IsRegular() && info.Mode().Perm() != want
 	}
-	// A hook can leave the file read-only. A failure shows at the write.
-	if hasOtherMode() {
+	// The file can be read-only. A failure shows at the write.
+	if hasOtherMode(mode | 0o200) {
 		_ = os.Chmod(path, mode|0o200)
 	}
-	if err := os.WriteFile(path, data, mode); err != nil {
-		return err
-	}
+	err := os.WriteFile(path, data, mode)
 	// The umask applies to a file that WriteFile creates.
-	if hasOtherMode() {
-		return os.Chmod(path, mode)
+	if hasOtherMode(mode) {
+		err = errors.Join(err, os.Chmod(path, mode))
 	}
-	return nil
+	return err
 }
