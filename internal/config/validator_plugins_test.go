@@ -897,6 +897,7 @@ func TestValidator_ModulePathPrefixWarning(t *testing.T) {
 		name        string
 		config      *Config
 		wantWarning bool
+		wantMessage string
 	}{
 		{
 			name: "module_path prefix with workspace discovery enabled",
@@ -926,6 +927,8 @@ func TestValidator_ModulePathPrefixWarning(t *testing.T) {
 				},
 			},
 			wantWarning: true,
+			wantMessage: "Prefix uses {module_path} but workspace is not enabled; " +
+				"the variable is the directory of the version file, and is empty in the current directory",
 		},
 		{
 			name: "static prefix without workspace",
@@ -957,6 +960,9 @@ func TestValidator_ModulePathPrefixWarning(t *testing.T) {
 			for _, r := range results {
 				if r.Category == "Plugin: tag-manager" && r.Warning {
 					hasWarning = true
+					if tt.wantMessage != "" && r.Message != tt.wantMessage {
+						t.Errorf("warning message: got %q, want %q", r.Message, tt.wantMessage)
+					}
 					break
 				}
 			}

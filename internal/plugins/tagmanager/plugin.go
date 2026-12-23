@@ -103,6 +103,8 @@ type TagManagerPlugin struct {
 	config    *Config
 	gitOps    core.GitTagOperations
 	commitOps core.GitCommitOperations
+	// modulePath is the value of {module_path} in message templates.
+	modulePath string
 }
 
 // Ensure TagManagerPlugin implements TagManager.
@@ -163,7 +165,7 @@ func (p *TagManagerPlugin) CreateTag(version semver.SemVersion, message string) 
 		if template == "" {
 			template = "Release {version}"
 		}
-		data := NewTemplateData(version, p.config.Prefix, "")
+		data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 		message = FormatMessage(template, data)
 	}
 
@@ -203,7 +205,7 @@ func (p *TagManagerPlugin) FormatTagMessage(version semver.SemVersion) string {
 	if template == "" {
 		template = "Release {version}"
 	}
-	data := NewTemplateData(version, p.config.Prefix, "")
+	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 	return FormatMessage(template, data)
 }
 
@@ -287,7 +289,7 @@ func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles [
 	if template == "" {
 		template = "chore(release): {tag}"
 	}
-	data := NewTemplateData(version, p.config.Prefix, "")
+	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 	message := FormatMessage(template, data)
 
 	// Create commit
@@ -322,6 +324,12 @@ func (p *TagManagerPlugin) GetConfig() *Config {
 // SetPrefix temporarily overrides the tag prefix for per-module configuration.
 func (p *TagManagerPlugin) SetPrefix(prefix string) {
 	p.config.Prefix = prefix
+}
+
+// SetModulePath sets the value of {module_path} in message templates.
+// The root module has an empty path.
+func (p *TagManagerPlugin) SetModulePath(path string) {
+	p.modulePath = path
 }
 
 // ShouldCreateTag determines if a tag should be created for the given version.

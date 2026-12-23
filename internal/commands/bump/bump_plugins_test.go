@@ -30,7 +30,7 @@ func TestValidateTagAvailable(t *testing.T) {
 	t.Run("nil tag manager returns nil", func(t *testing.T) {
 
 		registry := plugins.NewPluginRegistry()
-		err := validateTagAvailable(registry, version)
+		err := validateTagAvailable(registry, version, "", nil)
 		if err != nil {
 			t.Errorf("expected nil error, got %v", err)
 		}
@@ -43,7 +43,7 @@ func TestValidateTagAvailable(t *testing.T) {
 		if err := registry.RegisterTagManager(mock); err != nil {
 			t.Fatalf("failed to register tag manager: %v", err)
 		}
-		err := validateTagAvailable(registry, version)
+		err := validateTagAvailable(registry, version, "", nil)
 		if err == nil {
 			t.Error("expected error, got nil")
 		}
@@ -61,7 +61,7 @@ func TestCreateTagAfterBump(t *testing.T) {
 	t.Run("nil tag manager returns nil", func(t *testing.T) {
 
 		registry := plugins.NewPluginRegistry()
-		err := createTagAfterBump(registry, version, "minor", nil)
+		err := createTagAfterBump(registry, version, "minor", "", nil)
 		if err != nil {
 			t.Errorf("expected nil error, got %v", err)
 		}
@@ -286,7 +286,7 @@ func TestCreateTagAfterBump_Enabled(t *testing.T) {
 			t.Fatalf("failed to register tag manager: %v", err)
 		}
 
-		err := createTagAfterBump(registry, version, "patch", nil)
+		err := createTagAfterBump(registry, version, "patch", "", nil)
 		if err != nil {
 			t.Errorf("expected nil error for disabled plugin, got %v", err)
 		}

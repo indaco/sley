@@ -330,7 +330,7 @@ func TestExecutePreBumpValidations_RefusedDependencyFile(t *testing.T) {
 		t.Fatalf("failed to register the checker: %v", err)
 	}
 
-	err := executePreBumpValidations(registry, semver.SemVersion{Major: 1}, semver.SemVersion{}, "major")
+	err := executePreBumpValidations(registry, semver.SemVersion{Major: 1}, semver.SemVersion{}, "major", "", nil)
 
 	if err == nil || !strings.Contains(err.Error(), "package.json") {
 		t.Errorf("executePreBumpValidations(): got error %v, want one that names package.json", err)

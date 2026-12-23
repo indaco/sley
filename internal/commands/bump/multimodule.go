@@ -228,7 +228,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next)); err != nil {
+		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next), mod.Path, cfg); err != nil {
 			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}

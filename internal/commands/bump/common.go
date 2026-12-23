@@ -72,7 +72,7 @@ func executeSingleModuleBump(
 	}
 
 	// Execute all pre-bump validations after extensions have run
-	if err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, params.bumpType); err != nil {
+	if err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, params.bumpType, execCtx.Path, cfg); err != nil {
 		return err
 	}
 
@@ -97,17 +97,17 @@ func executeSingleModuleBump(
 
 // executePreBumpValidations runs all validation checks before performing a bump.
 // Returns error if any validation fails.
-func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType string) error {
+func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) error {
 	// Validate release gates before bumping
 	if err := validateReleaseGate(registry, newVersion, previousVersion, bumpType); err != nil {
 		return err
 	}
 
-	return executeVersionValidations(registry, newVersion, previousVersion, bumpType)
+	return executeVersionValidations(registry, newVersion, previousVersion, bumpType, path, cfg)
 }
 
 // executeVersionValidations runs the validations of the version that sley writes.
-func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType string) error {
+func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) error {
 	// Validate version policy before bumping
 	if err := validateVersionPolicy(registry, newVersion, previousVersion, bumpType); err != nil {
 		return err
@@ -124,7 +124,7 @@ func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, pre
 	}
 
 	// Validate tag availability before bumping
-	return validateTagAvailable(registry, newVersion)
+	return validateTagAvailable(registry, newVersion, path, cfg)
 }
 
 // executePostBumpActions runs all post-bump operations like syncing dependencies,
