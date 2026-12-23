@@ -228,6 +228,7 @@ func TestOSGitTagOperations_TagExists(t *testing.T) {
 		{"check cannot start", []string{"/nonexistent/git"}, "no such file"},
 		{"check fails", []string{"sh", "-c", "echo 'fatal: bad config' >&2; exit 128"}, "fatal: bad config: exit status 128"},
 		{"check fails without stderr", []string{"sh", "-c", "exit 128"}, "exit status 128"},
+		{"check exits 1 with stderr", []string{"sh", "-c", "echo 'xcrun: error: x' >&2; exit 1"}, "xcrun: error: x: exit status 1"},
 	}
 	for _, tt := range checkFailures {
 		t.Run(tt.name, func(t *testing.T) {

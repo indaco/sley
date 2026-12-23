@@ -112,11 +112,12 @@ func (g *OSGitTagOperations) checkTagName(ctx context.Context, name string) erro
 	if err == nil {
 		return nil
 	}
-	// Only exit code 1 is about the name
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
+	// git refuses a name with exit code 1 and no message
+	stderrMsg := strings.TrimSpace(stderr.String())
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && stderrMsg == "" {
 		return invalid
 	}
-	if stderrMsg := strings.TrimSpace(stderr.String()); stderrMsg != "" {
+	if stderrMsg != "" {
 		err = fmt.Errorf("%s: %w", stderrMsg, err)
 	}
 	return fmt.Errorf("failed to check the tag name %q: %w", name, err)
