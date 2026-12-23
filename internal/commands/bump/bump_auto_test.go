@@ -954,6 +954,9 @@ func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
 	}
 }
 
+// The tests change the directory, so read the path of testdata before that.
+var hookScriptDir, _ = filepath.Abs("testdata")
+
 // writePreBumpHook writes an extension in dir with a pre-bump hook that runs body.
 func writePreBumpHook(t *testing.T, dir, body string) config.ExtensionConfig {
 	t.Helper()
@@ -964,11 +967,14 @@ func writePreBumpHook(t *testing.T, dir, body string) config.ExtensionConfig {
 	for name, content := range map[string]string{
 		"extension.yaml": "name: ext\nversion: 1.0.0\ndescription: d\nauthor: a\n" +
 			"repository: https://github.com/test/test\nentry: hook.sh\nhooks:\n  - pre-bump\n",
-		"hook.sh": "#!/bin/sh\nread input\n" + body + "\necho '{\"success\": true}'\n",
+		"body": body + "\n",
 	} {
-		if err := os.WriteFile(filepath.Join(ext, name), []byte(content), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(ext, name), []byte(content), 0o600); err != nil {
 			t.Fatalf("failed to write %s: %v", name, err)
 		}
+	}
+	if err := os.Symlink(filepath.Join(hookScriptDir, "pre-bump-hook.sh"), filepath.Join(ext, "hook.sh")); err != nil {
+		t.Fatalf("failed to link the hook script: %v", err)
 	}
 	return config.ExtensionConfig{Name: "ext", Path: ext, Enabled: true}
 }
