@@ -117,6 +117,52 @@ func TestRegression_BumpModuleTagPrefix_ExistingTags(t *testing.T) {
 	})
 }
 
+// git cannot create a tag when a different tag uses a part of its path.
+func TestRegression_BumpModuleTagPrefix_ConflictingTags(t *testing.T) {
+	rows := []struct {
+		name    string
+		tag     string
+		file    string
+		module  string
+		refused bool
+	}{
+		{"tag on the module path", "cobra", "cobra/.version", "cobra", true},
+		{"tag on a middle path", "services", "services/api/.version", "api", true},
+		{"tag below the name", "cobra/v1.0.6/x", "cobra/.version", "cobra", true},
+		{"longer similar name", "cobra2", "cobra/.version", "cobra", false},
+		{"shorter similar name", "cob", "cobra/.version", "cobra", false},
+	}
+
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := setupTagPrefixRepo(t)
+			gitOutput(t, dir, "tag", tt.tag)
+			stageVersion(t, dir, tt.file, "1.0.5")
+			head := gitOutput(t, dir, "rev-parse", "HEAD")
+
+			out, err := runSley(t, dir, "bump", "patch", "--module", tt.module)
+			if !tt.refused {
+				if err != nil {
+					t.Fatalf("bump failed: %v, output: %s", err, out)
+				}
+				if got := gitOutput(t, dir, "tag", "-l", "cobra/v1.0.6"); got != "cobra/v1.0.6" {
+					t.Errorf("tag: got %q, want %q", got, "cobra/v1.0.6")
+				}
+				return
+			}
+			if err == nil || !strings.Contains(out, "exists") {
+				t.Errorf("got error %v, output %q, want %q", err, out, "exists")
+			}
+			if got := readModuleVersion(t, dir, filepath.Dir(tt.file)); got != "1.0.5" {
+				t.Errorf("version: got %q, want %q", got, "1.0.5")
+			}
+			if now := gitOutput(t, dir, "rev-parse", "HEAD"); now != head {
+				t.Errorf("HEAD: got %s, want %s", now, head)
+			}
+		})
+	}
+}
+
 // The tag name comes from a directory name, so git can refuse or misread it.
 func TestRegression_BumpModuleTagPrefix_UnsafeNames(t *testing.T) {
 	// A tag name that git refuses must stop the bump before the write.

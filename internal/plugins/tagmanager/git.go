@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -78,10 +79,8 @@ func (g *OSGitTagOperations) CreateSignedTag(ctx context.Context, name, message,
 }
 
 func (g *OSGitTagOperations) TagExists(ctx context.Context, name string) (bool, error) {
-	// git refuses such a name only after the release commit, or reads a leading
-	// "-" as an option. A refused name is never in the tag list.
-	if strings.HasPrefix(name, "-") || g.execCommandContext(ctx, "git", "check-ref-format", "refs/tags/"+name).Run() != nil {
-		return false, fmt.Errorf("%q is not a valid tag name", name)
+	if err := g.checkTagName(ctx, name); err != nil {
+		return false, err
 	}
 
 	cmd := g.execCommandContext(ctx, "git", "tag", "-l", name)
@@ -95,6 +94,32 @@ func (g *OSGitTagOperations) TagExists(ctx context.Context, name string) (bool, 
 	// If the tag exists, git tag -l will output the tag name
 	output := strings.TrimSpace(stdout.String())
 	return output == name, nil
+}
+
+// checkTagName refuses a name early: git refuses it only after the release
+// commit, or reads a leading "-" as an option.
+func (g *OSGitTagOperations) checkTagName(ctx context.Context, name string) error {
+	invalid := fmt.Errorf("%q is not a valid tag name", name)
+	if strings.HasPrefix(name, "-") {
+		return invalid
+	}
+
+	cmd := g.execCommandContext(ctx, "git", "check-ref-format", "refs/tags/"+name)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	// Only exit code 1 is about the name
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
+		return invalid
+	}
+	if stderrMsg := strings.TrimSpace(stderr.String()); stderrMsg != "" {
+		err = fmt.Errorf("%s: %w", stderrMsg, err)
+	}
+	return fmt.Errorf("failed to check the tag name %q: %w", name, err)
 }
 
 func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {

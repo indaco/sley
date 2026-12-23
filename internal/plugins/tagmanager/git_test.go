@@ -207,14 +207,43 @@ func TestOSGitTagOperations_TagExists(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 
 		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if args[0] == "check-ref-format" {
+				return exec.Command("true")
+			}
 			return exec.Command("false")
 		})
 
 		_, err := ops.TagExists(context.Background(), "v1.0.0")
-		if err == nil {
-			t.Error("TagExists() expected error")
+		if err == nil || !strings.Contains(err.Error(), "failed to list tags") {
+			t.Errorf("TagExists() error = %v, want %q", err, "failed to list tags")
 		}
 	})
+
+	// A check that cannot run says nothing about the name.
+	checkFailures := []struct {
+		name string
+		cmd  []string
+		want string
+	}{
+		{"check cannot start", []string{"/nonexistent/git"}, "no such file"},
+		{"check fails", []string{"sh", "-c", "echo 'fatal: bad config' >&2; exit 128"}, "fatal: bad config: exit status 128"},
+		{"check fails without stderr", []string{"sh", "-c", "exit 128"}, "exit status 128"},
+	}
+	for _, tt := range checkFailures {
+		t.Run(tt.name, func(t *testing.T) {
+			ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				return exec.Command(tt.cmd[0], tt.cmd[1:]...)
+			})
+
+			_, err := ops.TagExists(context.Background(), "v1.0.0")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("TagExists() error = %v, want one with %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "not a valid tag name") {
+				t.Errorf("TagExists() error = %v, want no report of an invalid name", err)
+			}
+		})
+	}
 }
 
 func TestOSGitTagOperations_GetLatestTag(t *testing.T) {

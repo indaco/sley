@@ -246,6 +246,28 @@ func (p *TagManagerPlugin) ValidateTagAvailable(version semver.SemVersion) error
 		tagName := p.FormatTagName(version)
 		return fmt.Errorf("tag %s already exists", tagName)
 	}
+	return p.checkPathConflict(p.FormatTagName(version))
+}
+
+// checkPathConflict refuses a name when a tag uses a part of its path, or when
+// tags exist below it. git cannot create such a tag.
+func (p *TagManagerPlugin) checkPathConflict(name string) error {
+	patterns := []string{name + "/*"}
+	for i, r := range name {
+		if r == '/' {
+			patterns = append(patterns, name[:i])
+		}
+	}
+
+	for _, pattern := range patterns {
+		tags, err := p.gitOps.ListTags(context.TODO(), pattern)
+		if err != nil {
+			return fmt.Errorf("failed to check tag availability: %w", err)
+		}
+		if len(tags) > 0 {
+			return fmt.Errorf("tag %s cannot be created: tag %q exists", name, tags[0])
+		}
+	}
 	return nil
 }
 
