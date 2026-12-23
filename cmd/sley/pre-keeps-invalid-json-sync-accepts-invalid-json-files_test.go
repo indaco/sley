@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,6 +149,66 @@ func TestRegression_PreChecksJSONFilesBeforeWrite(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(dir, ".version")); len(tt.versions) == 0 && err == nil {
 				t.Error(".version: got a new file, want none")
+			}
+		})
+	}
+}
+
+// The consistency check accepts a duplicate key, so bump must run the writer check too.
+func TestRegression_BumpChecksJSONFilesBeforeWrite(t *testing.T) {
+	const valid = `{"version": "1.2.0"}` + "\n"
+	const duplicate = `{"version": "x", "version": "x"}` + "\n"
+	const config = `plugins:
+  dependency-check:
+    enabled: true
+    auto-sync: true
+    files:
+      - {path: a.json, field: version, format: json}
+      - {path: b.json, field: version, format: json}
+`
+
+	tests := []struct {
+		name     string
+		versions []string
+		args     []string
+	}{
+		{name: "one module", versions: []string{".version"}, args: []string{"bump", "patch"}},
+		{name: "auto", versions: []string{".version"}, args: []string{"bump", "auto"}},
+		{name: "several modules", versions: []string{"api/.version", "web/.version"}, args: []string{"bump", "patch", "--all"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			want := map[string]string{"a.json": valid, "b.json": duplicate}
+			for _, v := range tt.versions {
+				want[v] = "1.2.0\n"
+			}
+			files := map[string]string{".sley.yaml": config}
+			if len(tt.versions) == 1 {
+				files[".sley.yaml"] = "path: .version\n" + config
+			}
+			maps.Copy(files, want)
+			for name, content := range files {
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatalf("failed to create the directory of %s: %v", name, err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatalf("failed to write %s: %v", name, err)
+				}
+			}
+
+			out, err := runSley(t, dir, tt.args...)
+
+			if err == nil || !strings.Contains(out, "b.json") {
+				t.Errorf("bump: got error %v, want an error that names b.json:\n%s", err, out)
+			}
+			for name, content := range want {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil || string(got) != content {
+					t.Errorf("%s: got %q (error %v), want %q", name, got, err, content)
+				}
 			}
 		})
 	}

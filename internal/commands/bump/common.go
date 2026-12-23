@@ -113,6 +113,11 @@ func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, pre
 		return err
 	}
 
+	// Refuse a file that the sync cannot write, before a version file changes
+	if err := operations.CheckDependencies(registry); err != nil {
+		return err
+	}
+
 	// Validate tag availability before bumping
 	return validateTagAvailable(registry, newVersion)
 }
