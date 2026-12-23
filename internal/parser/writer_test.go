@@ -742,3 +742,34 @@ func TestWriter_WriteJSON_FieldDoesNotFit(t *testing.T) {
 		})
 	}
 }
+
+func TestWriter_WriteJSON_VersionNotVisible(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{name: "duplicate key", content: `{"version": "1.0.0", "version": "1.0.0"}`, field: "version"},
+		{name: "duplicate parent", content: `{"a": {"version": "1.0.0"}, "a": {"x": 1}}`, field: "a.version"},
+		{name: "query with no match", content: `{"p": []}`, field: "p.#.v"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: tt.field}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), "does not give the new version") {
+				t.Errorf("Write(): got error %v, want a version that readers do not see", err)
+			}
+			if got, _ := fs.GetFile("/package.json"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -98,7 +99,36 @@ func (w *Writer) updateJSON(ctx context.Context, path, field, version string) ([
 		return nil, fmt.Errorf("field %q does not fit the content of %q", field, path)
 	}
 
+	// With duplicate keys, sjson changes the first and readers take the last.
+	// A probe shows this, also when the file has the new version already.
+	probed, err := sjson.SetBytes(data, field, versionProbe)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set version in %q: %w", path, err)
+	}
+	seen, err := decodeJSON(probed)
+	if err != nil || !containsString(seen, versionProbe) {
+		return nil, fmt.Errorf("field %q in %q does not give the new version", field, path)
+	}
+
 	return updated, nil
+}
+
+// versionProbe is a value that no version file contains.
+const versionProbe = "sley-version-probe"
+
+// containsString reports whether a string value in the document is want.
+func containsString(value any, want string) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if containsString(item, want) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, func(item any) bool { return containsString(item, want) })
+	}
+	return value == want
 }
 
 // decodeJSON parses a full JSON document. Numbers stay as text, so any size is valid.
