@@ -182,8 +182,15 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 			return nil, fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
 		}
 
+		// The hook of an earlier module can set this version. Then this hook must
+		// get the version that sley writes.
+		next := result.NewVersion
+		if keepHookVersion && result.PreviousVersion.String() != mod.CurrentVersion {
+			next = result.PreviousVersion
+		}
+
 		// Pre-bump extension hooks (may modify .version file)
-		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, result.NewVersion.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
+		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, next.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
 			return nil, fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
 		}
 	}

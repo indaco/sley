@@ -653,3 +653,21 @@ func TestBumpAutoAll_WarnsThatMetaIsNotAppliedToAKeptModule(t *testing.T) {
 		})
 	}
 }
+
+// The hook of a later module must get the version that sley writes.
+func TestBumpAutoAll_GivesALaterHookTheKeptVersion(t *testing.T) {
+	dir, _, err := runAutoAll(t, plugins.NewPluginRegistry(),
+		`echo "$input" >> log; if [ ! -f ran ]; then echo 1.4.0 > ma/.version; echo 1.4.0 > mb/.version; touch ran; fi`)
+
+	if err != nil {
+		t.Fatalf("bump auto: got error %v, want no error", err)
+	}
+	log, err := os.ReadFile(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatalf("failed to read the hook log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[1], `"version":"1.4.0"`) {
+		t.Errorf("input of the second hook: got %q, want version 1.4.0", lines)
+	}
+}
