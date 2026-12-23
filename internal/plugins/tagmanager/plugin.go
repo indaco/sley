@@ -72,7 +72,7 @@ type Config struct {
 	SigningKey string
 
 	// MessageTemplate is a template for the tag message.
-	// Supports placeholders: {version}, {tag}, {prefix}, {date}, {major}, {minor}, {patch}, {prerelease}, {build}
+	// Supports placeholders: {version}, {tag}, {prefix}, {module_path}, {date}, {major}, {minor}, {patch}, {prerelease}, {build}
 	// Default: "Release {version}" for annotated/signed tags.
 	MessageTemplate string
 

@@ -33,7 +33,7 @@ plugins:
     #   Root module  → v1.0.0
     #   cobra/       → cobra/v1.0.0
     #   services/api → services/api/v1.0.0
-    # Requires workspace.discovery.enabled: true
+    # Without a workspace, {module_path} is the directory of the version file
     # prefix: "{module_path}/v"
 
     # GPG Signing (optional)
