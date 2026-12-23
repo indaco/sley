@@ -30,6 +30,7 @@ type BumpOperation struct {
 	preRelease       string
 	metadata         string
 	preserveMetadata bool
+	keptPaths        map[string]bool
 }
 
 // NewBumpOperation creates a new bump operation.
@@ -42,6 +43,15 @@ func NewBumpOperation(fs core.FileSystem, bumper semver.VersionBumper, bumpType 
 		metadata:         metadata,
 		preserveMetadata: preserveMetadata,
 	}
+}
+
+// KeepVersion makes Execute write the version of this module without a bump.
+// Call it before the first Execute: parallel runs only read the set.
+func (op *BumpOperation) KeepVersion(path string) {
+	if op.keptPaths == nil {
+		op.keptPaths = map[string]bool{}
+	}
+	op.keptPaths[path] = true
 }
 
 // Execute performs the bump operation on the module.
@@ -62,15 +72,18 @@ func (op *BumpOperation) Execute(ctx context.Context, mod *workspace.Module) err
 		return fmt.Errorf("failed to read version from %s: %w", mod.Path, err)
 	}
 
-	// Calculate the new version
-	newVer, err := op.calculateNewVersion(currentVer)
-	if err != nil {
-		return err
-	}
+	newVer := currentVer
+	if !op.keptPaths[mod.Path] {
+		// Calculate the new version
+		newVer, err = op.calculateNewVersion(currentVer)
+		if err != nil {
+			return err
+		}
 
-	// BumpPre handles its own metadata, others use common logic
-	if op.bumpType != BumpPre {
-		op.applyPreReleaseAndMetadata(&newVer, currentVer)
+		// BumpPre handles its own metadata, others use common logic
+		if op.bumpType != BumpPre {
+			op.applyPreReleaseAndMetadata(&newVer, currentVer)
+		}
 	}
 
 	// Write the new version

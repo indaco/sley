@@ -446,6 +446,25 @@ func TestRunPreBumpPhase_ValidatesAfterAllHooks(t *testing.T) {
 			wantA:   "1.3.0", wantB: "1.2.0",
 		},
 		{
+			name:  "auto keeps the version of a hook",
+			hook:  "echo 1.4.0 > ma/.version",
+			args:  []string{"auto"},
+			wantA: "1.4.0", wantB: "1.2.1",
+		},
+		{
+			name:  "patch bumps the version of a hook",
+			hook:  "echo 1.4.0 > ma/.version",
+			args:  []string{"patch"},
+			wantA: "1.4.1", wantB: "1.2.1",
+		},
+		{
+			name:    "auto refuses the version of a hook",
+			hook:    "echo 1.3.0 > ma/.version",
+			args:    []string{"auto"},
+			wantErr: "module ma: validation failed",
+			wantA:   "1.3.0", wantB: "1.2.0",
+		},
+		{
 			name:    "hook leaves an unreadable version file",
 			hook:    "echo bad > ma/.version",
 			args:    []string{"patch"},

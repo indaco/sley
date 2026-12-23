@@ -141,7 +141,7 @@ func runBumpAuto(ctx context.Context, cfg *config.Config, registry *plugins.Plug
 		tagPrefix = resolveTagPrefix(registry, modulePath)
 	}
 	bumpType := determineBumpType(deps, registry, label, disableInfer, since, until, tagPrefix, modulePath)
-	return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, deps, bumpType, "", meta, isPreserveMeta)
+	return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, deps, bumpType, "", meta, isPreserveMeta, true)
 }
 
 // determineBumpType determines the bump type for multi-module auto bump.

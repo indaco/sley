@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -903,5 +904,53 @@ func TestBumpOperation_PreviewThenWrite_EqualsExecute(t *testing.T) {
 	data2, _ := fs2.GetFile("/test/.version")
 	if string(data1) != string(data2) {
 		t.Errorf("Preview+Write = %q, Execute = %q", string(data1), string(data2))
+	}
+}
+
+// A kept module gets its own version back, in the normal format.
+func TestBumpOperation_KeepVersion(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		path    string
+		content string // empty means that the file does not exist
+		want    string
+		wantErr string
+	}{
+		{name: "kept path gets no bump and no metadata", path: "/kept/.version", content: "1.4.0", want: "1.4.0\n"},
+		{name: "kept path keeps its pre-release and build", path: "/kept/.version", content: "1.4.0-rc.1+ci.7\n", want: "1.4.0-rc.1+ci.7\n"},
+		{name: "other path is still bumped", path: "/other/.version", content: "1.4.0\n", want: "1.4.1+new\n"},
+		{name: "read error is still returned", path: "/kept/.version", wantErr: "failed to read version"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			if tt.content != "" {
+				fs.SetFile(tt.path, []byte(tt.content))
+			}
+			op := NewBumpOperation(fs, semver.NewDefaultBumper(), BumpPatch, "", "new", false)
+			op.KeepVersion("/kept/.version")
+			mod := &workspace.Module{Name: "test", Path: tt.path}
+
+			err := op.Execute(t.Context(), mod)
+
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("Execute: got error %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Execute: got error %v, want no error", err)
+			}
+			if got, _ := fs.GetFile(tt.path); string(got) != tt.want {
+				t.Errorf("version file: got %q, want %q", got, tt.want)
+			}
+			if want := strings.TrimSuffix(tt.want, "\n"); mod.CurrentVersion != want {
+				t.Errorf("CurrentVersion: got %q, want %q", mod.CurrentVersion, want)
+			}
+		})
 	}
 }

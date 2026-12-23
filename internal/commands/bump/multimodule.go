@@ -27,7 +27,7 @@ func runMultiModuleBump(
 	deps *bumpDeps,
 	bumpType operations.BumpType,
 	preRelease, metadata string,
-	preserveMetadata bool,
+	preserveMetadata, keepHookVersion bool,
 ) error {
 	fs := core.NewOSFileSystem()
 	bumperFn := func() semver.VersionBumper { return semver.NewDefaultBumper() }
@@ -40,7 +40,7 @@ func runMultiModuleBump(
 	skipHooks := cmd.Bool("skip-hooks")
 
 	// Pre-bump phase: run extension hooks and validations per module before any writes.
-	if err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks); err != nil {
+	if err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion); err != nil {
 		return err
 	}
 
@@ -138,7 +138,8 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 
 // runPreBumpPhase runs extension hooks and validations for all modules before any
 // version writes. This ensures all modules pass validation before committing to bumps.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks bool) error {
+// With keepHookVersion, a version that a hook sets is written without a bump.
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) error {
 	// All hooks run before the first validation: the hook of one module can
 	// change the version of a different module.
 	for _, mod := range modules {
@@ -163,8 +164,15 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 			return fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
 		}
 
+		// Discovery reads CurrentVersion before the hooks run.
+		next, previous := result.NewVersion, result.PreviousVersion
+		if keepHookVersion && previous.String() != mod.CurrentVersion {
+			next = previous
+			op.KeepVersion(mod.Path)
+		}
+
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, bumpTypeStr); err != nil {
+		if err := executePreBumpValidations(registry, next, previous, bumpTypeStr); err != nil {
 			return fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}

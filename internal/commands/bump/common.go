@@ -171,7 +171,7 @@ func executeStandardBump(
 
 	if !execCtx.IsSingleModule() {
 		// Multi-module mode delegates to runMultiModuleBump
-		return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, nil, params.opBumpType, params.pre, params.meta, params.preserveMeta)
+		return runMultiModuleBump(ctx, cmd, cfg, execCtx, registry, nil, params.opBumpType, params.pre, params.meta, params.preserveMeta, false)
 	}
 
 	// Single-module mode uses the unified executor
