@@ -57,7 +57,8 @@ func (w *Writer) Write(ctx context.Context, cfg FileConfig, version string) erro
 // Check reports why Write would refuse a JSON or YAML file. It does not write.
 // Other formats are not checked.
 func (w *Writer) Check(ctx context.Context, cfg FileConfig) error {
-	// The result does not depend on the version, so the probe stands for it.
+	// The probe stands for the version. For YAML, a version that does not read
+	// back as it is written, such as one with " #", passes here and Write refuses it.
 	var err error
 	switch cfg.Format {
 	case FormatJSON:
@@ -239,7 +240,7 @@ func (w *Writer) updateYAML(ctx context.Context, path, field, version string) ([
 	// text of other values. Thus only the bytes of the version change.
 	start, ok := findYAMLValue(data, field, current)
 	if !ok {
-		return nil, fmt.Errorf("cannot edit field %q in %q: an anchor, alias, tag, block text or escape is not supported", field, path)
+		return nil, fmt.Errorf("cannot edit field %q in %q: an anchor, alias, merge key, tag, block text, escape, explicit key or CR line end is not supported", field, path)
 	}
 	updated := slices.Concat(data[:start], []byte(version), data[start+len(current):])
 
@@ -250,13 +251,17 @@ func (w *Writer) updateYAML(ctx context.Context, path, field, version string) ([
 	return updated, nil
 }
 
+// lineEndSpaces matches the spaces at the end of a line.
+var lineEndSpaces = regexp.MustCompile(`(?m) +$`)
+
 // findYAMLValue returns the byte index of the text of a field in the first document.
 func findYAMLValue(data []byte, field, value string) (int, bool) {
 	body := bytes.TrimPrefix(data, yamlBOM)
-	// The library counts a CRLF comment line two times and does not count a tab.
-	// The copy that it reads has the same lines and columns without them.
+	// The library gives a wrong line or column after a CRLF comment line, a tab
+	// or a space at the end of a line. The copy that it reads has none of these.
 	plain := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
-	file, err := yamlparser.ParseBytes(bytes.ReplaceAll(plain, []byte("\t"), []byte(" ")), 0)
+	plain = bytes.ReplaceAll(plain, []byte("\t"), []byte(" "))
+	file, err := yamlparser.ParseBytes(lineEndSpaces.ReplaceAll(plain, nil), 0)
 	if err != nil {
 		return 0, false
 	}
@@ -284,7 +289,8 @@ func findYAMLValue(data []byte, field, value string) (int, bool) {
 		return 0, false
 	}
 
-	// Position.Offset counts runes and is not exact after a comment. Line and Column are.
+	// Position.Offset counts runes and is not exact after a comment. Line and
+	// Column are exact for the copy.
 	pos := text.GetToken().Position
 	start := len(data) - len(body)
 	for range pos.Line - 1 {

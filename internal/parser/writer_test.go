@@ -952,6 +952,10 @@ func TestWriter_WriteYAML_ChangesOnlyTheVersion(t *testing.T) {
 		{name: "CRLF with comments and blank lines", content: "a: 1 # c\r\n# c\r\n\r\nversion: \"§\" # c\r\n"},
 		{name: "tab before the value", content: "version:\t§\n"},
 		{name: "tabs before a quoted value", content: "a:\t1\nversion:\t\t\"§\"\n"},
+		{name: "trailing space", content: "name: app\nversion: § \nappVersion: 1\n"},
+		{name: "trailing tab", content: "version: §\t\n"},
+		{name: "space before CRLF", content: "version: § \r\n"},
+		{name: "trailing spaces in a nested field", content: "app:  \n  version: §   \n", field: "app.version"},
 		{name: "no newline at the end", content: "version: §"},
 		{name: "byte order mark", content: "\ufeffversion: §\n"},
 		{name: "byte order mark before another key", content: "\ufeffname: app\nversion: §\n"},
@@ -985,7 +989,7 @@ func TestWriter_WriteYAML_RefusedFileIsUnchanged(t *testing.T) {
 	const (
 		notString   = "is not a string"
 		notFound    = "not found"
-		unsupported = `cannot edit field "version" in "/chart.yaml"`
+		unsupported = `cannot edit field "version" in "/chart.yaml": an anchor, alias, merge key, tag, block text, escape, explicit key or CR line end is not supported`
 	)
 	tests := []struct {
 		name    string
@@ -1047,5 +1051,23 @@ func TestWriter_WriteYAML_WriteError(t *testing.T) {
 
 	if !errors.Is(err, writeErr) {
 		t.Errorf("Write(): got error %v, want %v", err, writeErr)
+	}
+}
+
+// Plain YAML reads " #" as a comment, so this version does not read back.
+func TestWriter_WriteYAML_VersionThatDoesNotReadBack(t *testing.T) {
+	t.Parallel()
+	const content = "version: 1.2.0\n"
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/chart.yaml", []byte(content))
+
+	cfg := FileConfig{Path: "/chart.yaml", Format: FormatYAML, Field: "version"}
+	err := NewWriter(fs).Write(t.Context(), cfg, "1.2.1-rc #1")
+
+	if err == nil || !strings.Contains(err.Error(), "does not give the new version") {
+		t.Errorf("Write(): got error %v, want the version refused", err)
+	}
+	if got, _ := fs.GetFile("/chart.yaml"); string(got) != content {
+		t.Errorf("file: got %q, want %q", got, content)
 	}
 }
