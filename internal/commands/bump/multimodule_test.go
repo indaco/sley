@@ -625,3 +625,31 @@ func TestBumpAutoAll_RecordsAKeptModuleAsAuto(t *testing.T) {
 		}
 	}
 }
+
+// sley must say when it does not apply --meta.
+func TestBumpAutoAll_WarnsThatMetaIsNotAppliedToAKeptModule(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		warn bool
+	}{
+		{name: "with meta", args: []string{"--meta", "ci.9"}, warn: true},
+		{name: "without meta"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, out, err := runAutoAll(t, plugins.NewPluginRegistry(), "echo 1.4.0 > ma/.version", tt.args...)
+
+			if err != nil {
+				t.Fatalf("bump auto: got error %v, want no error", err)
+			}
+			if got := strings.Contains(out, "--meta was not applied to ma"); got != tt.warn {
+				t.Errorf("warning for ma: got %t, want %t:\n%s", got, tt.warn, out)
+			}
+			if strings.Contains(out, "--meta was not applied to mb") {
+				t.Errorf("got a warning for mb, which was bumped:\n%s", out)
+			}
+		})
+	}
+}

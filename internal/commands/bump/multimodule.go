@@ -45,6 +45,12 @@ func runMultiModuleBump(
 		return err
 	}
 
+	for _, mod := range execCtx.Modules {
+		if metadata != "" && operation.Keeps(mod.Path) {
+			printer.PrintWarning(fmt.Sprintf("--meta was not applied to %s: a pre-bump hook set its version", mod.Name))
+		}
+	}
+
 	// Create executor with options from flags
 	parallel := cmd.Bool("parallel")
 	failFast := cmd.Bool("fail-fast") && !cmd.Bool("continue-on-error")
