@@ -61,12 +61,7 @@ All configuration options are specified under the `config` key and passed to the
 - **`github-token`** (optional): GitHub token for private repos or higher rate limits
 - **`api-url`** (optional): GitHub API URL for Enterprise instances (default: `"https://api.github.com"`)
 
-When using this extension, set `commit-parser: false` in your config. The extension sets the definitive version - no additional bump should be applied.
-
-```yaml
-plugins:
-  commit-parser: false # Let the extension control the version
-```
+The extension writes the version to the `.version` file. Then run `sley bump auto`: it writes a version that the extension sets, if that version differs from the current one. `bump patch`, `minor` and `major` increment that version.
 
 ## Examples
 
