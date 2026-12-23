@@ -831,3 +831,20 @@ func TestWriter_WriteJSON_PathNotAccepted(t *testing.T) {
 		t.Errorf("file: got %q, want %q", got, content)
 	}
 }
+
+func TestWriter_WriteJSON_FileWithProbeText(t *testing.T) {
+	t.Parallel()
+	const content = `{"version":"1.0.0","version":"1.0.0","x":"sley-version-probe"}`
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/package.json", []byte(content))
+
+	cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: "version"}
+	err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+	if err == nil || !strings.Contains(err.Error(), "reserved text") {
+		t.Errorf("Write(): got error %v, want the reserved text refused", err)
+	}
+	if got, _ := fs.GetFile("/package.json"); string(got) != content {
+		t.Errorf("file: got %q, want %q", got, content)
+	}
+}

@@ -106,7 +106,11 @@ func (w *Writer) updateJSON(ctx context.Context, path, field, version string) ([
 		}
 		return out, nil
 	}
-	// Probe with a value that no file has. It shows the result of the write,
+	if containsString(before, versionProbe) {
+		return nil, fmt.Errorf("%q contains the reserved text %q", path, versionProbe)
+	}
+
+	// Probe with a value that the file does not have. It shows the result of the write,
 	// also when the file has the new version already.
 	probed, err := set(versionProbe)
 	if err != nil {
@@ -127,7 +131,7 @@ func (w *Writer) updateJSON(ctx context.Context, path, field, version string) ([
 	return set(version)
 }
 
-// versionProbe is a value that no version file contains.
+// versionProbe marks the value that a write changes. A file that contains it is refused.
 const versionProbe = "sley-version-probe"
 
 // containsString reports whether a string value in the document is want.
