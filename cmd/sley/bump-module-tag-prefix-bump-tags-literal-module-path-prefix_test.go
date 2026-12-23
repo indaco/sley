@@ -1,0 +1,172 @@
+//go:build integration
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A release tag must have the name of the module that owns the version file.
+func TestRegression_BumpModuleTagPrefix(t *testing.T) {
+	rows := []struct {
+		name    string
+		file    string
+		args    []string
+		tag     string
+		modPath string
+	}{
+		{"root", ".version", []string{"patch", "--path", ".version"}, "v1.0.6", ""},
+		{"module", "cobra/.version", []string{"patch", "--module", "cobra"}, "cobra/v1.0.6", "cobra"},
+		{"nested module", "services/api/.version", []string{"patch", "--module", "api"}, "services/api/v1.0.6", "services/api"},
+		{"module prefix", "own/.version", []string{"patch", "--module", "own"}, "own-1.0.6", "own"},
+		{"auto with path", "cobra/.version", []string{"auto", "--label", "patch", "--path", "cobra/.version"}, "cobra/v1.0.6", "cobra"},
+		{"auto with module prefix", "own/.version", []string{"auto", "--label", "patch", "--path", "own/.version"}, "own-1.0.6", "own"},
+	}
+
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := setupTagPrefixRepo(t)
+			stageVersion(t, dir, tt.file, "1.0.5")
+
+			out, err := runSley(t, dir, append([]string{"bump"}, tt.args...)...)
+			if err != nil {
+				t.Fatalf("bump failed: %v, output: %s", err, out)
+			}
+			if got := gitOutput(t, dir, "tag"); got != tt.tag {
+				t.Errorf("tags: got %q, want %q", got, tt.tag)
+			}
+			want := "release " + tt.tag + " [" + tt.modPath + "]"
+			if got := gitOutput(t, dir, "log", "-1", "--format=%s"); got != want {
+				t.Errorf("subject: got %q, want %q", got, want)
+			}
+		})
+	}
+
+	t.Run("two modules with one version", func(t *testing.T) {
+		dir := setupTagPrefixRepo(t)
+		for file, module := range map[string]string{"cobra/.version": "cobra", "services/api/.version": "api"} {
+			stageVersion(t, dir, file, "1.0.5")
+			if out, err := runSley(t, dir, "bump", "patch", "--module", module); err != nil {
+				t.Fatalf("bump %s failed: %v, output: %s", module, err, out)
+			}
+		}
+		want := "cobra/v1.0.6\nservices/api/v1.0.6"
+		if got := gitOutput(t, dir, "tag"); got != want {
+			t.Errorf("tags: got %q, want %q", got, want)
+		}
+	})
+
+	// Each command path must check the tag of the module before the write.
+	for name, args := range map[string][]string{
+		"module tag exists":               {"patch", "--module", "cobra"},
+		"module tag exists, path":         {"patch", "--path", "cobra/.version"},
+		"module tag exists, auto by path": {"auto", "--label", "patch", "--path", "cobra/.version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := setupTagPrefixRepo(t)
+			gitOutput(t, dir, "tag", "cobra/v1.0.6")
+			stageVersion(t, dir, "cobra/.version", "1.0.5")
+
+			out, err := runSley(t, dir, append([]string{"bump"}, args...)...)
+			if err == nil || !strings.Contains(out, "already exists") {
+				t.Errorf("got error %v, output %q, want %q", err, out, "already exists")
+			}
+			if got := readModuleVersion(t, dir, "cobra"); got != "1.0.5" {
+				t.Errorf("version: got %q, want %q", got, "1.0.5")
+			}
+		})
+	}
+
+	t.Run("root tag exists", func(t *testing.T) {
+		dir := setupTagPrefixRepo(t)
+		gitOutput(t, dir, "tag", "v1.0.6")
+		stageVersion(t, dir, "cobra/.version", "1.0.5")
+
+		if out, err := runSley(t, dir, "bump", "patch", "--module", "cobra"); err != nil {
+			t.Errorf("bump failed: %v, output: %s", err, out)
+		}
+	})
+
+	// The bump must not stage a version file that git ignores.
+	t.Run("auto with ignored version file", func(t *testing.T) {
+		dir := t.TempDir()
+		initTagPrefixRepo(t, dir, map[string]string{
+			".sley.yaml": tagPrefixConfig,
+			".gitignore": ".version\n",
+			".version":   "1.0.0\n",
+		})
+
+		out, err := runSley(t, dir, "bump", "auto", "--label", "patch", "--path", ".version")
+		if err != nil {
+			t.Fatalf("bump failed: %v, output: %s", err, out)
+		}
+		if got := gitOutput(t, dir, "tag"); got != "v1.0.1" {
+			t.Errorf("tags: got %q, want %q", got, "v1.0.1")
+		}
+	})
+}
+
+const tagPrefixConfig = `plugins:
+  tag-manager:
+    enabled: true
+    auto-create: true
+    prefix: "{module_path}/v"
+    commit-message-template: "release {tag} [{module_path}]"
+`
+
+func setupTagPrefixRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{
+		".sley.yaml":            tagPrefixConfig + "workspace:\n  versioning: independent\n  discovery:\n    enabled: true\n",
+		".version":              "1.0.0\n",
+		"cobra/.version":        "1.0.0\n",
+		"services/api/.version": "1.0.0\n",
+		"own/.version":          "1.0.0\n",
+		"own/.sley.yaml":        "plugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    prefix: \"own-\"\n",
+	})
+	return dir
+}
+
+func initTagPrefixRepo(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("failed to create directory for %s: %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+	gitOutput(t, dir, "init", "-q")
+	gitOutput(t, dir, "config", "user.name", "Test")
+	gitOutput(t, dir, "config", "user.email", "test@example.com")
+	gitOutput(t, dir, "config", "commit.gpgsign", "false")
+	gitOutput(t, dir, "config", "tag.gpgsign", "false")
+	gitOutput(t, dir, "add", "-A")
+	gitOutput(t, dir, "commit", "-qm", "init")
+}
+
+func stageVersion(t *testing.T, dir, file, version string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(version+"\n"), 0o644); err != nil {
+		t.Fatalf("failed to write %s: %v", file, err)
+	}
+	gitOutput(t, dir, "add", file)
+}
+
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v, output: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
