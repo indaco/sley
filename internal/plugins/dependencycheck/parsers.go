@@ -100,12 +100,12 @@ func writeJSONVersion(path, field, version string) error {
 	}, version)
 }
 
-// checkJSONFile reports why writeJSONVersion would refuse the file.
-func checkJSONFile(path, field string) error {
+// checkFile reports why a write would refuse the file.
+func checkFile(file FileConfig) error {
 	return getParserWriter().Check(context.Background(), parser.FileConfig{
-		Path:   path,
-		Format: parser.FormatJSON,
-		Field:  field,
+		Path:   file.Path,
+		Format: parser.Format(file.Format),
+		Field:  file.Field,
 	})
 }
 

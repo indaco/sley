@@ -789,7 +789,11 @@ func TestWriter_Check(t *testing.T) {
 		{name: "duplicate key", format: FormatJSON, field: "version", content: `{"version":"1","version":"1"}`, wantErr: "does not give the new version"},
 		{name: "no field", format: FormatJSON, content: `{}`, wantErr: "field is required"},
 		{name: "missing file", format: FormatJSON, field: "version", wantErr: "failed to read file"},
-		{name: "other format", format: FormatYAML, field: "version", content: ": bad"},
+		{name: "valid YAML", format: FormatYAML, field: "version", content: "version: 1.0.0\n"},
+		{name: "invalid YAML", format: FormatYAML, field: "version", content: "a: [\n", wantErr: "failed to parse YAML"},
+		{name: "no YAML field", format: FormatYAML, content: "{}\n", wantErr: "field is required"},
+		{name: "missing YAML file", format: FormatYAML, field: "version", wantErr: "failed to read file"},
+		{name: "other format", format: FormatTOML, field: "version", content: ": bad"},
 	}
 
 	for _, tt := range tests {
@@ -896,8 +900,6 @@ func TestWriter_AddsMissingField(t *testing.T) {
 		content string
 		want    string
 	}{
-		{name: "empty YAML map", format: FormatYAML, content: "{}\n", want: "version: 2.0.0\n"},
-		{name: "YAML with another field", format: FormatYAML, content: "name: app\n", want: "name: app\nversion: 2.0.0\n"},
 		{name: "empty TOML file", format: FormatTOML, content: "", want: "version = '2.0.0'\n"},
 	}
 

@@ -8,8 +8,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	yamlparser "github.com/goccy/go-yaml/parser"
 	"github.com/indaco/sley/internal/core"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/sjson"
@@ -51,14 +54,17 @@ func (w *Writer) Write(ctx context.Context, cfg FileConfig, version string) erro
 	}
 }
 
-// Check reports why Write would refuse a JSON file. It does not write.
+// Check reports why Write would refuse a JSON or YAML file. It does not write.
 // Other formats are not checked.
 func (w *Writer) Check(ctx context.Context, cfg FileConfig) error {
-	if cfg.Format != FormatJSON {
-		return nil
-	}
 	// The result does not depend on the version, so the probe stands for it.
-	_, err := w.updateJSON(ctx, cfg.Path, cfg.Field, versionProbe)
+	var err error
+	switch cfg.Format {
+	case FormatJSON:
+		_, err = w.updateJSON(ctx, cfg.Path, cfg.Field, versionProbe)
+	case FormatYAML:
+		_, err = w.updateYAML(ctx, cfg.Path, cfg.Field, versionProbe)
+	}
 	return err
 }
 
@@ -201,33 +207,11 @@ func keepsContent(before, after any) bool {
 	}
 }
 
-// writeYAML writes a version to a YAML file.
+// writeYAML writes a version to a YAML file. It changes only the version text.
 func (w *Writer) writeYAML(ctx context.Context, path, field, version string) error {
-	if field == "" {
-		return fmt.Errorf("field is required for YAML format")
-	}
-
-	data, err := w.fs.ReadFile(ctx, path)
+	updated, err := w.updateYAML(ctx, path, field, version)
 	if err != nil {
-		return fmt.Errorf("failed to read file %q: %w", path, err)
-	}
-
-	var obj map[string]any
-	if err := yaml.Unmarshal(data, &obj); err != nil {
-		return fmt.Errorf("failed to parse YAML in %q: %w", path, err)
-	}
-	// A document with no content gives no error and leaves the map nil.
-	if obj == nil {
-		return fmt.Errorf("failed to parse YAML in %q: the document is empty", path)
-	}
-
-	if err := setNestedValue(obj, field, version); err != nil {
-		return fmt.Errorf("in file %q: %w", path, err)
-	}
-
-	updated, err := yaml.Marshal(obj)
-	if err != nil {
-		return fmt.Errorf("failed to marshal YAML for %q: %w", path, err)
+		return err
 	}
 
 	if err := w.fs.WriteFile(ctx, path, updated, core.PermOwnerRW); err != nil {
@@ -235,6 +219,89 @@ func (w *Writer) writeYAML(ctx context.Context, path, field, version string) err
 	}
 
 	return nil
+}
+
+// updateYAML returns the content of the file with the new version. It does not write.
+func (w *Writer) updateYAML(ctx context.Context, path, field, version string) ([]byte, error) {
+	data, err := w.fs.ReadFile(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %q: %w", path, err)
+	}
+
+	// The same reader as bump, so both refuse a file with the same text.
+	reader := NewReader(w.fs)
+	current, err := reader.readYAML(data, path, field)
+	if err != nil {
+		return nil, err
+	}
+
+	// An encode of the document loses the other documents, the comments and the
+	// text of other values. Thus only the bytes of the version change.
+	start, ok := findYAMLValue(data, field, current)
+	if !ok {
+		return nil, fmt.Errorf("cannot edit field %q in %q: an anchor, alias, tag, block text or escape is not supported", field, path)
+	}
+	updated := slices.Concat(data[:start], []byte(version), data[start+len(current):])
+
+	if got, err := reader.readYAML(updated, path, field); err != nil || got != version {
+		return nil, fmt.Errorf("field %q in %q does not give the new version", field, path)
+	}
+
+	return updated, nil
+}
+
+// findYAMLValue returns the byte index of the text of a field in the first document.
+func findYAMLValue(data []byte, field, value string) (int, bool) {
+	body := bytes.TrimPrefix(data, yamlBOM)
+	// The library counts a CRLF comment line two times and does not count a tab.
+	// The copy that it reads has the same lines and columns without them.
+	plain := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	file, err := yamlparser.ParseBytes(bytes.ReplaceAll(plain, []byte("\t"), []byte(" ")), 0)
+	if err != nil {
+		return 0, false
+	}
+
+	// The parser gives a directive, such as %YAML, as a document.
+	first := slices.IndexFunc(file.Docs, func(doc *ast.DocumentNode) bool {
+		_, directive := doc.Body.(*ast.DirectiveNode)
+		return !directive
+	})
+	if first < 0 {
+		return 0, false
+	}
+
+	// Path.FilterFile is not used: it also looks in the next documents.
+	path := (&yaml.PathBuilder{}).Root()
+	for part := range strings.SplitSeq(field, ".") {
+		path = path.Child(part)
+	}
+	node, err := path.Build().FilterNode(file.Docs[first].Body)
+	if err != nil {
+		return 0, false
+	}
+	text, ok := node.(*ast.StringNode)
+	if !ok {
+		return 0, false
+	}
+
+	// Position.Offset counts runes and is not exact after a comment. Line and Column are.
+	pos := text.GetToken().Position
+	start := len(data) - len(body)
+	for range pos.Line - 1 {
+		next := bytes.IndexByte(data[start:], '\n')
+		if next < 0 {
+			return 0, false
+		}
+		start += next + 1
+	}
+	for range pos.Column - 1 {
+		_, size := utf8.DecodeRune(data[start:])
+		start += size
+	}
+	if start < len(data) && (data[start] == '"' || data[start] == '\'') {
+		start++
+	}
+	return start, bytes.HasPrefix(data[start:], []byte(value))
 }
 
 // writeTOML writes a version to a TOML file.

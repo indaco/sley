@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -103,6 +104,9 @@ func (r *Reader) readJSON(data []byte, path, field string) (string, error) {
 	return version, nil
 }
 
+// yamlBOM is the byte order mark. The YAML library reads it as part of the first key.
+var yamlBOM = []byte("\ufeff")
+
 // readYAML extracts a version from YAML data using dot notation for the field path.
 func (r *Reader) readYAML(data []byte, path, field string) (string, error) {
 	if field == "" {
@@ -110,8 +114,12 @@ func (r *Reader) readYAML(data []byte, path, field string) (string, error) {
 	}
 
 	var obj map[string]any
-	if err := yaml.Unmarshal(data, &obj); err != nil {
+	if err := yaml.Unmarshal(bytes.TrimPrefix(data, yamlBOM), &obj); err != nil {
 		return "", fmt.Errorf("failed to parse YAML in %q: %w", path, err)
+	}
+	// A document with no content gives no error and leaves the map nil.
+	if obj == nil {
+		return "", fmt.Errorf("failed to parse YAML in %q: the document is empty", path)
 	}
 
 	value, err := getNestedValue(obj, field)

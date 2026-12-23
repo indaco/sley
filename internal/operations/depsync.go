@@ -61,7 +61,7 @@ func SyncDependencies(registry *plugins.PluginRegistry, version semver.SemVersio
 	return nil
 }
 
-// CheckDependencies reports why SyncDependencies would refuse a JSON file.
+// CheckDependencies reports why SyncDependencies would refuse a JSON or YAML file.
 // Call it before a version file changes.
 func CheckDependencies(registry *plugins.PluginRegistry) error {
 	dc := registry.GetDependencyChecker()

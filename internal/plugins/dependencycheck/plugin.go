@@ -17,7 +17,7 @@ type DependencyChecker interface {
 	// SyncVersions updates all configured files to the new version.
 	SyncVersions(newVersion string) error
 
-	// CheckSync reports why SyncVersions would refuse a JSON file. It does not write.
+	// CheckSync reports why SyncVersions would refuse a JSON or YAML file. It does not write.
 	CheckSync() error
 
 	// IsEnabled returns whether the plugin is active.
@@ -180,17 +180,17 @@ func (p *DependencyCheckerPlugin) SyncVersions(newVersion string) error {
 	return nil
 }
 
-// CheckSync reports why SyncVersions would refuse a JSON file. It does not write.
+// CheckSync reports why SyncVersions would refuse a JSON or YAML file. It does not write.
 func (p *DependencyCheckerPlugin) CheckSync() error {
 	if !p.IsEnabled() {
 		return nil
 	}
 
 	for _, file := range p.config.Files {
-		if file.Format != "json" {
+		if file.Format != "json" && file.Format != "yaml" {
 			continue
 		}
-		if err := checkJSONFile(file.Path, file.Field); err != nil {
+		if err := checkFile(file); err != nil {
 			return fmt.Errorf("cannot write version to %s: %w", file.Path, err)
 		}
 	}
