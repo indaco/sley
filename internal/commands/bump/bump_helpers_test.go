@@ -419,3 +419,30 @@ func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotVersionFiles_ContinuesAfterAFailedRestore(t *testing.T) {
+	dir := t.TempDir()
+	blocked, changed := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, path := range []string{blocked, changed} {
+		if err := os.WriteFile(path, []byte("1.2.3\n"), 0o600); err != nil {
+			t.Fatalf("failed to write %s: %v", path, err)
+		}
+	}
+	restore, err := snapshotVersionFiles(blocked, changed)
+	if err != nil {
+		t.Fatalf("snapshotVersionFiles: got error %v", err)
+	}
+	// A directory cannot be written, also by root.
+	if err := errors.Join(os.Remove(blocked), os.Mkdir(blocked, 0o700), os.WriteFile(changed, []byte("2.0.0\n"), 0o600)); err != nil {
+		t.Fatalf("failed to change the files: %v", err)
+	}
+
+	got := restore(errors.New("refused"))
+
+	if fileErr, ok := errors.AsType[*apperrors.FileError](got); !ok || fileErr.Path != blocked {
+		t.Errorf("restore: got error %v, want a restore error for %s", got, blocked)
+	}
+	if data, err := os.ReadFile(changed); err != nil || string(data) != "1.2.3\n" {
+		t.Errorf("%s: got %q (error %v), want %q", changed, data, err, "1.2.3\n")
+	}
+}
