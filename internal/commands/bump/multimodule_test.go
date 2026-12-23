@@ -771,29 +771,43 @@ func TestBumpAutoAll_ChecksPolicyWithTheStepOfAKeptVersion(t *testing.T) {
 
 // A module without a readable version before the hooks has no step to check.
 func TestBumpAutoAll_ChecksNoStepForARepairedVersionFile(t *testing.T) {
-	registry := plugins.NewPluginRegistry()
-	validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
-		Enabled: true,
-		Rules:   []versionvalidator.Rule{{Type: versionvalidator.RuleNoMajorBump, Enabled: true}},
-	})
-	if err := registry.RegisterVersionValidator(validator); err != nil {
-		t.Fatalf("failed to register the validator: %v", err)
+	tests := []struct {
+		name string
+		rule versionvalidator.RuleType
+		args []string
+	}{
+		{name: "no step from an unreadable version", rule: versionvalidator.RuleNoMajorBump},
+		{name: "not the type of the run", rule: versionvalidator.RuleNoPatchBump, args: []string{"--label", "patch"}},
 	}
-	dir := t.TempDir()
-	setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0", "mb": "bad"})
-	t.Chdir(dir)
-	// The hook of ma runs first and repairs the file of mb.
-	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 2.0.0 > '"+dir+"/mb/.version'")}}
-	app := buildMultiModuleCLI(cfg, registry)
-	app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 
-	err := app.Run(t.Context(), []string{"sley", "bump", "auto", "--all"})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := plugins.NewPluginRegistry()
+			validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
+				Enabled: true,
+				Rules:   []versionvalidator.Rule{{Type: tt.rule, Enabled: true}},
+			})
+			if err := registry.RegisterVersionValidator(validator); err != nil {
+				t.Fatalf("failed to register the validator: %v", err)
+			}
+			dir := t.TempDir()
+			setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0", "mb": "bad"})
+			t.Chdir(dir)
+			// The hook of ma runs first and repairs the file of mb. It also sets ma, so
+			// that no module gets the patch bump of a run.
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 1.3.0 > '"+dir+"/ma/.version'; echo 2.0.0 > '"+dir+"/mb/.version'")}}
+			app := buildMultiModuleCLI(cfg, registry)
+			app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 
-	// The post-bump step can fail for this module. The policy must not.
-	if err != nil && strings.Contains(err.Error(), "not allowed by policy") {
-		t.Fatalf("bump auto: got error %v, want no policy refusal", err)
+			err := app.Run(t.Context(), append([]string{"sley", "bump", "auto", "--all"}, tt.args...))
+
+			// The post-bump step can fail for this module. The policy must not.
+			if err != nil && strings.Contains(err.Error(), "not allowed by policy") {
+				t.Fatalf("bump auto: got error %v, want no policy refusal", err)
+			}
+			checkModules(t, dir, "1.3.0", "2.0.0")
+		})
 	}
-	checkModules(t, dir, "1.2.1", "2.0.0")
 }
 
 // A module whose restore fails keeps its result: its file was not restored.

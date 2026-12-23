@@ -260,12 +260,15 @@ func moduleBumpType(op *operations.BumpOperation, path, runType string) string {
 
 // policyBumpType returns the bump type that the version rules check. For a kept
 // version, it is the step that the hook made. A file that had no readable version
-// before the hooks has no step: the hook of an earlier module repaired it.
+// before the hooks has no step, because the hook of an earlier module repaired
+// it. Its bump type is auto: it did not get the bump of the run.
 func policyBumpType(op *operations.BumpOperation, mod *workspace.Module, runType string, next semver.SemVersion) string {
 	before, err := semver.ParseVersion(mod.CurrentVersion)
 	switch {
-	case !op.Keeps(mod.Path) || err != nil:
+	case !op.Keeps(mod.Path):
 		return runType
+	case err != nil:
+		return string(operations.BumpAuto)
 	case next.Major != before.Major:
 		return string(operations.BumpMajor)
 	case next.Minor != before.Minor:
