@@ -639,6 +639,12 @@ func TestWriter_WriteJSON_KeepsValidFile(t *testing.T) {
 			want:    `{"pkgs": [{"version": "2.0.0"}]}` + "\n",
 		},
 		{
+			name:    "number out of float range",
+			content: `{"version": "1.0.0", "n": 1e999}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0", "n": 1e999}` + "\n",
+		},
+		{
 			name:    "missing field",
 			content: `{"name": "app"}` + "\n",
 			field:   "version",

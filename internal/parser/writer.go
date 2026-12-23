@@ -61,7 +61,7 @@ func (w *Writer) writeJSON(ctx context.Context, path, field, version string) err
 	}
 
 	// sjson does not validate its input, and can drop the content of an invalid file.
-	var parsed any
+	var parsed json.RawMessage
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return fmt.Errorf("failed to parse JSON in %q: %w", path, err)
 	}
