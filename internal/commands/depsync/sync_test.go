@@ -5,6 +5,7 @@ import (
 
 	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/semver"
 )
 
@@ -56,5 +57,22 @@ func TestSyncDependencies_NilChecker(t *testing.T) {
 	err := SyncDependencies(registry, ver)
 	if err != nil {
 		t.Errorf("expected nil error when no dependency checker, got %v", err)
+	}
+}
+
+func TestCheckDependencies_RefusedFile(t *testing.T) {
+	t.Parallel()
+	registry := plugins.NewPluginRegistry()
+	checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+		Enabled:  true,
+		AutoSync: true,
+		Files:    []dependencycheck.FileConfig{{Path: "no-such-file.json", Field: "version", Format: "json"}},
+	})
+	if err := registry.RegisterDependencyChecker(checker); err != nil {
+		t.Fatalf("failed to register the checker: %v", err)
+	}
+
+	if err := CheckDependencies(registry); err == nil {
+		t.Error("CheckDependencies(): got nil, want an error")
 	}
 }
