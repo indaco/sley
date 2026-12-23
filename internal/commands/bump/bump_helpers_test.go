@@ -1,15 +1,19 @@
 package bump
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
+	"github.com/indaco/sley/internal/testutils"
+	"github.com/indaco/sley/internal/workspace"
 )
 
 /* ------------------------------------------------------------------------- */
@@ -327,5 +331,91 @@ func TestExecutePreBumpValidations_RefusedDependencyFile(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "package.json") {
 		t.Errorf("executePreBumpValidations(): got error %v, want one that names package.json", err)
+	}
+}
+
+func TestSnapshotVersionFiles(t *testing.T) {
+	const original = "1.2.3"
+	cause := errors.New("refused")
+
+	tests := []struct {
+		name     string
+		change   func(path string) error
+		wantWarn bool
+		wantFail bool // the file cannot be written back
+	}{
+		{name: "not changed", change: func(path string) error { return os.Chmod(path, 0o400) }},
+		{name: "changed", change: func(path string) error { return os.WriteFile(path, []byte("2.0.0\n"), 0o600) }, wantWarn: true},
+		{name: "only a newline added", change: func(path string) error { return os.WriteFile(path, []byte(original+"\n"), 0o600) }, wantWarn: true},
+		{name: "deleted", change: os.Remove, wantWarn: true},
+		{name: "cannot be written", change: func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0o700)
+		}, wantFail: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".version")
+			if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+				t.Fatalf("failed to write the version file: %v", err)
+			}
+			restore, err := snapshotVersionFiles(path)
+			if err != nil {
+				t.Fatalf("snapshotVersionFiles: got error %v", err)
+			}
+			if err := tt.change(path); err != nil {
+				t.Fatalf("failed to change the version file: %v", err)
+			}
+
+			var got error
+			out, err := testutils.CaptureStdout(func() { got = restore(cause) })
+			if err != nil {
+				t.Fatalf("failed to capture the output: %v", err)
+			}
+
+			if !errors.Is(got, cause) || !strings.HasPrefix(got.Error(), cause.Error()) {
+				t.Errorf("restore: got error %v, want the cause first", got)
+			}
+			fileErr, failed := errors.AsType[*apperrors.FileError](got)
+			if failed != tt.wantFail || (failed && fileErr.Op != "restore") {
+				t.Errorf("restore: got error %v, want a restore error %t", got, tt.wantFail)
+			}
+			if warned := strings.Contains(out, "Restored "+path); warned != tt.wantWarn {
+				t.Errorf("output %q: got warning %t, want %t", out, warned, tt.wantWarn)
+			}
+			if tt.wantFail {
+				return
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != original {
+				t.Errorf("version file: got %q (error %v), want %q", data, err, original)
+			}
+		})
+	}
+}
+
+func TestSnapshotVersionFiles_ReadError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+
+	restore, err := snapshotVersionFiles(path)
+
+	if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" || restore != nil {
+		t.Errorf("snapshotVersionFiles: got error %v, want a read error and no function", err)
+	}
+}
+
+// Without a copy of the version files, sley cannot restore them. No hook runs.
+func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+
+	_, singleErr := runAutoPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), path, semver.SemVersion{}, semver.SemVersion{}, true)
+	multiErr := runPreBumpPhase(t.Context(), nil, plugins.NewPluginRegistry(), nil, []*workspace.Module{{Path: path}}, "auto", true, true)
+
+	for name, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
+		if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {
+			t.Errorf("%s: got error %v, want a read error", name, err)
+		}
 	}
 }

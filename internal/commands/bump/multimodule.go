@@ -139,7 +139,25 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 // runPreBumpPhase runs extension hooks and validations for all modules before any
 // version writes. This ensures all modules pass validation before committing to bumps.
 // With keepHookVersion, a version that a hook sets is written without a bump.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) error {
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (err error) {
+	// A refused bump must not leave the version of a hook: a retry finds no
+	// change then, and bumps that version again.
+	if keepHookVersion {
+		paths := make([]string, len(modules))
+		for i, mod := range modules {
+			paths[i] = mod.Path
+		}
+		restore, snapshotErr := snapshotVersionFiles(paths...)
+		if snapshotErr != nil {
+			return snapshotErr
+		}
+		defer func() {
+			if err != nil {
+				err = restore(err)
+			}
+		}()
+	}
+
 	// All hooks run before the first validation: the hook of one module can
 	// change the version of a different module.
 	for _, mod := range modules {

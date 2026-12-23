@@ -882,7 +882,7 @@ func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
 		wantVersion string
 	}{
 		{name: "hook changes a sync file", wantVersion: "1.2.3"},
-		{name: "hook also changes the version", hookVersion: "2.0.0", wantVersion: "2.0.0"},
+		{name: "hook also changes the version", hookVersion: "2.0.0", wantVersion: "1.2.3"},
 	}
 
 	for _, tt := range tests {
@@ -999,7 +999,9 @@ func TestBumpAuto_ValidatesAfterPreBumpHooks(t *testing.T) {
 		wantErr string
 		want    string // .version after the bump; empty means do not check
 	}{
-		{name: "hook writes a refused version", start: "1.2.0", hook: "echo 1.3.0 > .version", wantErr: refusal},
+		{name: "hook writes a refused version", start: "1.2.0", hook: "echo 1.3.0 > .version", wantErr: refusal, want: "1.2.0"},
+		{name: "hook fails", start: "1.2.0", hook: "echo 1.4.0 > .version; exit 1", wantErr: "pre-bump", want: "1.2.0"},
+		{name: "hook deletes the version file", start: "1.2.0", hook: "rm .version", wantErr: "failed to re-read version", want: "1.2.0"},
 		{name: "hook repairs a refused version", start: "1.3.0", hook: "echo 1.4.0 > .version", want: "1.4.0"},
 		{name: "hook creates a missing sync file", start: "1.2.0", hook: `echo '{"version":"1.2.0"}' > a.json`, noSync: true, want: "1.2.1"},
 		{name: "skip hooks still validates", start: "1.3.0", hook: "echo 1.4.0 > .version", args: []string{"--skip-hooks"}, wantErr: refusal, want: "1.3.0"},
@@ -1030,6 +1032,8 @@ func TestBumpAuto_ValidatesAfterPreBumpHooks(t *testing.T) {
 				Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+tt.hook)},
 			}
 			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+			// A failed hook has an exit code. Without this, the test process exits.
+			appCli.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 
 			args := append([]string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"}, tt.args...)
 			err := appCli.Run(t.Context(), args)

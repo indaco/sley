@@ -1,6 +1,7 @@
 package bump
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -462,7 +463,28 @@ func TestRunPreBumpPhase_ValidatesAfterAllHooks(t *testing.T) {
 			hook:    "echo 1.3.0 > ma/.version",
 			args:    []string{"auto"},
 			wantErr: "module ma: validation failed",
-			wantA:   "1.3.0", wantB: "1.2.0",
+			wantA:   "1.2.0", wantB: "1.2.0",
+		},
+		{
+			name:    "auto restores after an unreadable version file",
+			hook:    "echo bad > ma/.version",
+			args:    []string{"auto"},
+			wantErr: "module ma: preview failed",
+			wantA:   "1.2.0", wantB: "1.2.0",
+		},
+		{
+			name:    "auto restores after a later hook fails",
+			hook:    "if [ -f ran ]; then exit 1; fi; echo 1.4.0 > ma/.version; touch ran",
+			args:    []string{"auto"},
+			wantErr: "module mb: pre-bump hooks",
+			wantA:   "1.2.0", wantB: "1.2.0",
+		},
+		{
+			name:    "patch does not restore after a later hook fails",
+			hook:    "if [ -f ran ]; then exit 1; fi; echo 1.4.0 > ma/.version; touch ran",
+			args:    []string{"patch"},
+			wantErr: "module mb: pre-bump hooks",
+			wantA:   "1.4.0", wantB: "1.2.0",
 		},
 		{
 			name:    "hook leaves an unreadable version file",
@@ -481,6 +503,8 @@ func TestRunPreBumpPhase_ValidatesAfterAllHooks(t *testing.T) {
 
 			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+tt.hook)}}
 			app := buildMultiModuleCLI(cfg, evenMinorRegistry(t))
+			// A failed hook has an exit code. Without this, the test process exits.
+			app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 
 			args := append(append([]string{"sley", "bump"}, tt.args...), "--all")
 			err := app.Run(t.Context(), args)

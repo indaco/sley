@@ -233,7 +233,19 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 // runAutoPreBumpPhase runs the pre-bump hooks and then the validations. It
 // returns the version to write, which is the version of a hook that sets one.
-func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (semver.SemVersion, error) {
+func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (version semver.SemVersion, err error) {
+	// A refused bump must not leave the version of a hook: a retry finds no
+	// change then, and bumps that version again.
+	restore, err := snapshotVersionFiles(path)
+	if err != nil {
+		return semver.SemVersion{}, err
+	}
+	defer func() {
+		if err != nil {
+			err = restore(err)
+		}
+	}()
+
 	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
 		return semver.SemVersion{}, err
 	}

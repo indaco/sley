@@ -1,12 +1,15 @@
 package bump
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/extensionmgr"
 	"github.com/indaco/sley/internal/plugins"
@@ -409,4 +412,31 @@ func recordAuditLogEntry(registry *plugins.PluginRegistry, version, previousVers
 
 	// RecordEntry handles errors gracefully and logs warnings
 	return al.RecordEntry(entry)
+}
+
+// snapshotVersionFiles reads the version files. The returned function writes back
+// each file that changed since then, and returns cause with the write errors.
+// It keeps bytes, because a parsed version loses the newline state.
+func snapshotVersionFiles(paths ...string) (func(cause error) error, error) {
+	saved := make([][]byte, len(paths))
+	for i, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, apperrors.WrapFile("read", path, err)
+		}
+		saved[i] = data
+	}
+	return func(cause error) error {
+		for i, path := range paths {
+			if data, err := os.ReadFile(path); err == nil && bytes.Equal(data, saved[i]) {
+				continue
+			}
+			if err := os.WriteFile(path, saved[i], semver.VersionFilePerm); err != nil {
+				cause = errors.Join(cause, apperrors.WrapFile("restore", path, err))
+				continue
+			}
+			printer.PrintWarning(fmt.Sprintf("Restored %s to its content from before the pre-bump hooks", path))
+		}
+		return cause
+	}, nil
 }
