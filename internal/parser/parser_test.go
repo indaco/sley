@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/indaco/sley/internal/core"
@@ -562,6 +563,41 @@ func TestFieldForFormat(t *testing.T) {
 			got := FieldForFormat(tt.filename)
 			if got != tt.want {
 				t.Errorf("FieldForFormat(%q) = %v, want %v", tt.filename, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReader_ReadJSON_LargeNumbers(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		want    string
+		wantErr string
+	}{
+		{name: "number out of float range", content: `{"version": "1.2.0", "n": 1e999}`, want: "1.2.0"},
+		{name: "array root", content: `[{"version": "1.2.0"}]`, wantErr: "failed to parse JSON"},
+		{name: "string root", content: `"1.2.0"`, wantErr: "failed to parse JSON"},
+		{name: "number version", content: `{"version": 1}`, wantErr: "is not a string"},
+		{name: "null root", content: `null`, wantErr: "not found"},
+		{name: "data after the object", content: `{"version": "1.2.0"} {}`, wantErr: "failed to parse JSON"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/f.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/f.json", Format: FormatJSON, Field: "version"}
+			got, err := NewReader(fs).ReadVersion(t.Context(), cfg)
+
+			switch {
+			case tt.wantErr == "" && (err != nil || got != tt.want):
+				t.Errorf("ReadVersion(): got %q (error %v), want %q", got, err, tt.want)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("ReadVersion(): got error %v, want %q", err, tt.wantErr)
 			}
 		})
 	}

@@ -2,7 +2,6 @@ package parser
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -80,9 +79,15 @@ func (r *Reader) readJSON(data []byte, path, field string) (string, error) {
 		return "", fmt.Errorf("field is required for JSON format")
 	}
 
-	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
+	// The same decoder as the writer, so both accept a number of any size.
+	document, err := decodeJSON(data)
+	if err != nil {
 		return "", fmt.Errorf("failed to parse JSON in %q: %w", path, err)
+	}
+	// A null root has no fields, which getNestedValue reports.
+	obj, ok := document.(map[string]any)
+	if !ok && document != nil {
+		return "", fmt.Errorf("failed to parse JSON in %q: the root is not an object", path)
 	}
 
 	value, err := getNestedValue(obj, field)
