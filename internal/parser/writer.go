@@ -240,7 +240,7 @@ func (w *Writer) updateYAML(ctx context.Context, path, field, version string) ([
 	// text of other values. Thus only the bytes of the version change.
 	start, ok := findYAMLValue(data, field, current)
 	if !ok {
-		return nil, fmt.Errorf("cannot edit field %q in %q: an anchor, alias, merge key, tag, block text, escape, explicit key or CR line end is not supported", field, path)
+		return nil, fmt.Errorf("cannot edit field %q in %q: an anchor, alias, merge key, tag, block text, escape, explicit key, CR line end or version on two lines is not supported", field, path)
 	}
 	updated := slices.Concat(data[:start], []byte(version), data[start+len(current):])
 

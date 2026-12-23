@@ -992,7 +992,7 @@ func TestWriter_WriteYAML_RefusedFileIsUnchanged(t *testing.T) {
 	const (
 		notString   = "is not a string"
 		notFound    = "not found"
-		unsupported = `cannot edit field "version" in "/chart.yaml": an anchor, alias, merge key, tag, block text, escape, explicit key or CR line end is not supported`
+		unsupported = `cannot edit field "version" in "/chart.yaml": an anchor, alias, merge key, tag, block text, escape, explicit key, CR line end or version on two lines is not supported`
 	)
 	tests := []struct {
 		name    string
@@ -1014,6 +1014,7 @@ func TestWriter_WriteYAML_RefusedFileIsUnchanged(t *testing.T) {
 		{name: "tag", content: "version: !!str 1.0.0\n", wantErr: unsupported},
 		{name: "block text", content: "version: |-\n  1.0.0\n", wantErr: unsupported},
 		{name: "escape", content: "version: \"1\\u002e0.0\"\n", wantErr: unsupported},
+		{name: "plain version on two lines", content: "version: 1.0.0\n  beta\n", wantErr: unsupported},
 		{name: "explicit key", content: "? version\n: 1.0.0\n", wantErr: unsupported},
 		{name: "keys that differ only by a tab", content: "a\tb: 1\na b: 2\nversion: 1.0.0\n", wantErr: unsupported},
 		{name: "CR line ends", content: "name: app\rversion: 1.0.0\r", wantErr: unsupported},
