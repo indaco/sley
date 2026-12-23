@@ -10,6 +10,8 @@ import (
 
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/plugins/auditlog"
+	"github.com/indaco/sley/internal/plugins/versionvalidator"
 	"github.com/indaco/sley/internal/testutils"
 	"github.com/indaco/sley/internal/workspace"
 	"github.com/urfave/cli/v3"
@@ -575,5 +577,51 @@ func TestBumpAutoAll_RestoresKeptVersionsWhenAWriteFails(t *testing.T) {
 			}
 			checkModules(t, dir, tt.wantA, "1.2.0")
 		})
+	}
+}
+
+// recordingAuditLog keeps the entries that sley records.
+type recordingAuditLog struct{ entries []auditlog.Entry }
+
+func (r *recordingAuditLog) Name() string        { return "recording" }
+func (r *recordingAuditLog) Description() string { return "records entries" }
+func (r *recordingAuditLog) Version() string     { return "1.0.0" }
+func (r *recordingAuditLog) IsEnabled() bool     { return true }
+func (r *recordingAuditLog) GetConfig() *auditlog.Config {
+	return &auditlog.Config{Enabled: true}
+}
+func (r *recordingAuditLog) RecordEntry(e *auditlog.Entry) error {
+	r.entries = append(r.entries, *e)
+	return nil
+}
+
+// A kept module did not get the bump type of the run.
+func TestBumpAutoAll_RecordsAKeptModuleAsAuto(t *testing.T) {
+	registry := plugins.NewPluginRegistry()
+	validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
+		Enabled: true,
+		Rules:   []versionvalidator.Rule{{Type: versionvalidator.RuleNoMajorBump, Enabled: true}},
+	})
+	if err := registry.RegisterVersionValidator(validator); err != nil {
+		t.Fatalf("failed to register the version validator: %v", err)
+	}
+	audit := &recordingAuditLog{}
+	if err := registry.RegisterAuditLog(audit); err != nil {
+		t.Fatalf("failed to register the audit log: %v", err)
+	}
+
+	// Both hooks change a module, so no module gets the major bump of the label.
+	_, _, err := runAutoAll(t, registry, "echo 1.4.0 > ma/.version; echo 1.4.0 > mb/.version", "--label", "major")
+
+	if err != nil {
+		t.Fatalf("bump auto: got error %v, want no error", err)
+	}
+	if len(audit.entries) != 2 {
+		t.Fatalf("audit log: got %d entries, want 2", len(audit.entries))
+	}
+	for _, e := range audit.entries {
+		if e.BumpType != "auto" {
+			t.Errorf("audit entry %s: got bump type %q, want %q", e.NewVersion, e.BumpType, "auto")
+		}
 	}
 }

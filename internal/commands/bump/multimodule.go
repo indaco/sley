@@ -84,18 +84,18 @@ func runMultiModuleBump(
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, registry, cfg, string(bumpType), skipHooks)
+	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
 }
 
 // runPerModulePostBump executes post-bump actions, extension hooks, and commit/tag
 // sequentially for each successfully bumped module.
-func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) error {
+func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks bool) error {
 	var postBumpErrors []error
 	for _, result := range results {
 		if !result.Success || result.Module == nil {
 			continue
 		}
-		if err := postBumpForModule(ctx, result, registry, cfg, bumpTypeStr, skipHooks); err != nil {
+		if err := postBumpForModule(ctx, result, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks); err != nil {
 			postBumpErrors = append(postBumpErrors, err)
 		}
 	}
@@ -197,7 +197,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, next, previous, bumpTypeStr); err != nil {
+		if err := executePreBumpValidations(registry, next, previous, moduleBumpType(op, mod.Path, bumpTypeStr)); err != nil {
 			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}
@@ -209,6 +209,15 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 		return cause
 	}, nil
+}
+
+// moduleBumpType returns the bump type of one module. A kept version did not
+// get the bump of the run.
+func moduleBumpType(op *operations.BumpOperation, path, runType string) string {
+	if op.Keeps(path) {
+		return string(operations.BumpAuto)
+	}
+	return runType
 }
 
 // resolveModuleName returns a display name for the module.
