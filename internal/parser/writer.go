@@ -216,6 +216,10 @@ func (w *Writer) writeYAML(ctx context.Context, path, field, version string) err
 	if err := yaml.Unmarshal(data, &obj); err != nil {
 		return fmt.Errorf("failed to parse YAML in %q: %w", path, err)
 	}
+	// A document with no content gives no error and leaves the map nil.
+	if obj == nil {
+		return fmt.Errorf("failed to parse YAML in %q: the document is empty", path)
+	}
 
 	if err := setNestedValue(obj, field, version); err != nil {
 		return fmt.Errorf("in file %q: %w", path, err)

@@ -848,3 +848,73 @@ func TestWriter_WriteJSON_FileWithProbeText(t *testing.T) {
 		t.Errorf("file: got %q, want %q", got, content)
 	}
 }
+
+func TestWriter_WriteYAML_EmptyDocumentIsUnchanged(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{name: "empty file", content: "", field: "version"},
+		{name: "empty file with a nested field", content: "", field: "app.version"},
+		{name: "only spaces", content: "  \n\n", field: "version"},
+		{name: "only a comment", content: "# app\n", field: "version"},
+		{name: "only a separator", content: "---\n", field: "version"},
+		{name: "empty first document", content: "---\n---\nversion: 1.0.0\n", field: "version"},
+		{name: "null", content: "null\n", field: "version"},
+		{name: "anchored null", content: "&a null\n", field: "version"},
+		{name: "only a map tag", content: "!!map\n", field: "version"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/chart.yaml", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/chart.yaml", Format: FormatYAML, Field: tt.field}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			wantErr := `failed to parse YAML in "/chart.yaml"`
+			if err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("Write(): got error %v, want %q", err, wantErr)
+			}
+			got, ok := fs.GetFile("/chart.yaml")
+			if !ok || string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_AddsMissingField(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  Format
+		content string
+		want    string
+	}{
+		{name: "empty YAML map", format: FormatYAML, content: "{}\n", want: "version: 2.0.0\n"},
+		{name: "YAML with another field", format: FormatYAML, content: "name: app\n", want: "name: app\nversion: 2.0.0\n"},
+		{name: "empty TOML file", format: FormatTOML, content: "", want: "version = '2.0.0'\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/file", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/file", Format: tt.format, Field: "version"}
+			if err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0"); err != nil {
+				t.Fatalf("Write(): got error %v, want none", err)
+			}
+			got, _ := fs.GetFile("/file")
+			if string(got) != tt.want {
+				t.Errorf("file: got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
