@@ -280,8 +280,7 @@ func assertBumpRefused(t *testing.T, dir, workdir, file, version string, args ..
 	}
 }
 
-// stageVersion stages a changed version file. A bump with a clean, tracked
-// version file fails for a different reason: the path loses its first character.
+// stageVersion writes and stages a version before the bump.
 func stageVersion(t *testing.T, dir, file, version string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, file), []byte(version+"\n"), 0o644); err != nil {

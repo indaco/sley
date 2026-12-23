@@ -641,18 +641,46 @@ func TestOSGitCommitOperations_Commit(t *testing.T) {
 
 func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 
-	t.Run("files modified", func(t *testing.T) {
-
-		ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			return exec.Command("printf", " M file1.txt\n?? file2.txt\nM  file3.txt")
-		})
-
-		files, err := ops.GetModifiedFiles(context.Background())
-		if err != nil {
-			t.Errorf("GetModifiedFiles() error = %v", err)
+	t.Run("paths", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			lines []string // git status --porcelain -z
+			want  []string
+		}{
+			{"unstaged change", []string{" M .version", " M a b.txt"}, []string{".version", "a b.txt"}},
+			{"staged and changed again", []string{"MM .version"}, []string{".version"}},
+			{"staged change", []string{"M  .version", "A  new.txt"}, []string{".version", "new.txt"}},
+			{"untracked", []string{"?? dir/"}, []string{"dir/"}},
+			{"unstaged deletion", []string{" D gone.txt"}, []string{"gone.txt"}},
+			{"staged deletion", []string{"D  gone.txt"}, []string{}},
+			{"staged rename", []string{"R  new.txt", "old.txt", " M .version"}, []string{"new.txt", ".version"}},
+			{"staged copy", []string{"C  copy.txt", "source.txt"}, []string{"copy.txt"}},
+			{"unstaged rename", []string{" R new.txt", "old.txt"}, []string{"new.txt", "old.txt"}},
+			{"unstaged copy", []string{" C copy.txt", "source.txt"}, []string{"copy.txt"}},
 		}
-		if len(files) != 3 {
-			t.Errorf("GetModifiedFiles() returned %d files, want 3: %v", len(files), files)
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var gotArgs []string
+				ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+					gotArgs = args
+					return exec.Command("printf", append([]string{`%s\0`}, tt.lines...)...)
+				})
+
+				files, err := ops.GetModifiedFiles(context.Background())
+				if err != nil {
+					t.Fatalf("GetModifiedFiles() error = %v", err)
+				}
+				want := make([]string, 0, len(tt.want))
+				for _, path := range tt.want {
+					want = append(want, ":(top,literal)"+path)
+				}
+				if !slices.Equal(files, want) {
+					t.Errorf("GetModifiedFiles() = %q, want %q", files, want)
+				}
+				if wantArgs := []string{"status", "--porcelain", "-z"}; !slices.Equal(gotArgs, wantArgs) {
+					t.Errorf("git args = %q, want %q", gotArgs, wantArgs)
+				}
+			})
 		}
 	})
 

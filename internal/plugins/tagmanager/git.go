@@ -268,7 +268,7 @@ func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) erro
 }
 
 func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string, error) {
-	cmd := g.execCommandContext(ctx, "git", "status", "--porcelain")
+	cmd := g.execCommandContext(ctx, "git", "status", "--porcelain", "-z")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -281,26 +281,34 @@ func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string,
 		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
-	output := strings.TrimSpace(stdout.String())
-	if output == "" {
-		return []string{}, nil
-	}
+	return statusPathspecs(stdout.String()), nil
+}
 
-	var files []string
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+// statusPathspecs reads the output of "git status --porcelain -z". Each entry
+// is "XY path", and X is a space for a change that is not staged.
+func statusPathspecs(output string) []string {
+	files := []string{}
+	// The paths start at the repo root and are not patterns
+	add := func(path string) { files = append(files, ":(top,literal)"+path) }
+
+	fields := strings.Split(output, "\x00")
+	for i := 0; i < len(fields); i++ {
+		if len(fields[i]) < 4 {
 			continue
 		}
-		// git status --porcelain output format: "XY filename"
-		// The filename starts at position 3
-		if len(line) > 3 {
-			files = append(files, strings.TrimSpace(line[3:]))
-		} else if len(line) > 2 {
-			files = append(files, strings.TrimSpace(line[2:]))
+		x, y, path := fields[i][0], fields[i][1], fields[i][3:]
+		// git add cannot find a path that is deleted in the index
+		if x != 'D' || y != ' ' {
+			add(path)
+		}
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++ // the old name follows
+			if y == 'R' && i < len(fields) {
+				add(fields[i]) // its removal is not staged
+			}
 		}
 	}
-	return files, nil
+	return files
 }
 
 // defaultGitTagOps is the default git tag operations instance used by package-level functions.
