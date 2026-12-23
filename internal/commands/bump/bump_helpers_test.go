@@ -589,3 +589,28 @@ func TestPreBumpPhase_StopsOnAnUnreadableVersion(t *testing.T) {
 		t.Errorf("marker: got error %v, want no hook run", err)
 	}
 }
+
+// The shared hook script must not hide a broken test hook.
+func TestWritePreBumpHook_ResultOfTheBody(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantFail bool
+	}{
+		{name: "syntax error", body: "if", wantFail: true},
+		{name: "last command fails", body: "false"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, tt.body)}}
+
+			err := runPreBumpExtensionHooks(t.Context(), cfg, filepath.Join(dir, ".version"), "1.2.4", "1.2.3", "patch", false)
+
+			if (err != nil) != tt.wantFail {
+				t.Errorf("hook: got error %v, want a failure: %t", err, tt.wantFail)
+			}
+		})
+	}
+}

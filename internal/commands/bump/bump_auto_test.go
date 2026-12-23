@@ -973,7 +973,12 @@ func writePreBumpHook(t *testing.T, dir, body string) config.ExtensionConfig {
 			t.Fatalf("failed to write %s: %v", name, err)
 		}
 	}
-	if err := os.Symlink(filepath.Join(hookScriptDir, "pre-bump-hook.sh"), filepath.Join(ext, "hook.sh")); err != nil {
+	script := filepath.Join(hookScriptDir, "pre-bump-hook.sh")
+	// Go caches a test result. The read makes the cache track the script.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatalf("failed to read the hook script: %v", err)
+	}
+	if err := os.Symlink(script, filepath.Join(ext, "hook.sh")); err != nil {
 		t.Fatalf("failed to link the hook script: %v", err)
 	}
 	return config.ExtensionConfig{Name: "ext", Path: ext, Enabled: true}
