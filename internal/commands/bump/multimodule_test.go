@@ -711,3 +711,48 @@ func TestBumpAutoAll_GivesALaterHookTheKeptVersion(t *testing.T) {
 		}
 	}
 }
+
+// The policy must see the step that a hook made, not the word "auto".
+func TestBumpAutoAll_ChecksPolicyWithTheStepOfAKeptVersion(t *testing.T) {
+	noMajor := versionvalidator.Rule{Type: versionvalidator.RuleNoMajorBump, Enabled: true}
+	noMinor := versionvalidator.Rule{Type: versionvalidator.RuleNoMinorBump, Enabled: true}
+	noPatch := versionvalidator.Rule{Type: versionvalidator.RuleNoPatchBump, Enabled: true}
+
+	tests := []struct {
+		name    string
+		rule    versionvalidator.Rule
+		version string
+		wantErr string
+	}{
+		{name: "major step", rule: noMajor, version: "2.0.0", wantErr: "major bumps are not allowed"},
+		{name: "minor step", rule: noMinor, version: "1.3.0", wantErr: "minor bumps are not allowed"},
+		{name: "patch step", rule: noPatch, version: "1.2.7", wantErr: "patch bumps are not allowed"},
+		{name: "pre-release only is a patch step", rule: noPatch, version: "1.2.0-rc.1", wantErr: "patch bumps are not allowed"},
+		{name: "allowed step", rule: noMajor, version: "1.4.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := plugins.NewPluginRegistry()
+			validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{Enabled: true, Rules: []versionvalidator.Rule{tt.rule}})
+			if err := registry.RegisterVersionValidator(validator); err != nil {
+				t.Fatalf("failed to register the validator: %v", err)
+			}
+			hook := "echo " + tt.version + " > ma/.version; echo " + tt.version + " > mb/.version"
+
+			dir, _, err := runAutoAll(t, registry, hook)
+
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("bump auto: got error %v, want no error", err)
+				}
+				checkModules(t, dir, tt.version, tt.version)
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("bump auto: got error %v, want %q", err, tt.wantErr)
+			}
+			checkModules(t, dir, "1.2.0", "1.2.0")
+		})
+	}
+}

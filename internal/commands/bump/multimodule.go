@@ -228,8 +228,11 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 			op.KeepVersion(mod.Path)
 		}
 
+		// The preview of the first loop parsed this file before the hooks ran.
+		before, _ := semver.ParseVersion(mod.CurrentVersion)
+
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		if err := executePreBumpValidations(registry, next, previous, moduleBumpType(op, mod.Path, bumpTypeStr)); err != nil {
+		if err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod.Path, bumpTypeStr, before, next)); err != nil {
 			return nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
 	}
@@ -250,6 +253,21 @@ func moduleBumpType(op *operations.BumpOperation, path, runType string) string {
 		return string(operations.BumpAuto)
 	}
 	return runType
+}
+
+// policyBumpType returns the bump type that the version rules check. For a kept
+// version, it is the step that the hook made.
+func policyBumpType(op *operations.BumpOperation, path, runType string, before, next semver.SemVersion) string {
+	switch {
+	case !op.Keeps(path):
+		return runType
+	case next.Major != before.Major:
+		return string(operations.BumpMajor)
+	case next.Minor != before.Minor:
+		return string(operations.BumpMinor)
+	default:
+		return string(operations.BumpPatch)
+	}
 }
 
 // resolveModuleName returns a display name for the module.
