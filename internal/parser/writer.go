@@ -251,17 +251,18 @@ func (w *Writer) updateYAML(ctx context.Context, path, field, version string) ([
 	return updated, nil
 }
 
-// lineEndSpaces matches the spaces at the end of a line.
-var lineEndSpaces = regexp.MustCompile(`(?m) +$`)
+// lineEndSpaces matches the spaces after the text of a line. A line of only
+// spaces does not match: block text can need them.
+var lineEndSpaces = regexp.MustCompile(`(?m)([^ \n]) +$`)
 
 // findYAMLValue returns the byte index of the text of a field in the first document.
 func findYAMLValue(data []byte, field, value string) (int, bool) {
 	body := bytes.TrimPrefix(data, yamlBOM)
 	// The library gives a wrong line or column after a CRLF comment line, a tab
-	// or a space at the end of a line. The copy that it reads has none of these.
+	// or a space after the text of a line. The copy that it reads has none of these.
 	plain := bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 	plain = bytes.ReplaceAll(plain, []byte("\t"), []byte(" "))
-	file, err := yamlparser.ParseBytes(lineEndSpaces.ReplaceAll(plain, nil), 0)
+	file, err := yamlparser.ParseBytes(lineEndSpaces.ReplaceAll(plain, []byte("$1")), 0)
 	if err != nil {
 		return 0, false
 	}
