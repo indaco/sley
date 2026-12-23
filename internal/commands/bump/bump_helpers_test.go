@@ -1,8 +1,13 @@
 package bump
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
 )
@@ -299,5 +304,28 @@ func TestModuleInfoFromPath(t *testing.T) {
 				t.Errorf("expected Name=%q, got %q", tt.wantName, result.Name)
 			}
 		})
+	}
+}
+
+func TestExecutePreBumpValidations_RefusedDependencyFile(t *testing.T) {
+	t.Parallel()
+	pkg := filepath.Join(t.TempDir(), "package.json")
+	if err := os.WriteFile(pkg, []byte(`{"version": "x", "version": "x"}`), 0o600); err != nil {
+		t.Fatalf("failed to write package.json: %v", err)
+	}
+	registry := plugins.NewPluginRegistry()
+	checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+		Enabled:  true,
+		AutoSync: true,
+		Files:    []dependencycheck.FileConfig{{Path: pkg, Field: "version", Format: "json"}},
+	})
+	if err := registry.RegisterDependencyChecker(checker); err != nil {
+		t.Fatalf("failed to register the checker: %v", err)
+	}
+
+	err := executePreBumpValidations(registry, semver.SemVersion{Major: 1}, semver.SemVersion{}, "major")
+
+	if err == nil || !strings.Contains(err.Error(), "package.json") {
+		t.Errorf("executePreBumpValidations(): got error %v, want one that names package.json", err)
 	}
 }

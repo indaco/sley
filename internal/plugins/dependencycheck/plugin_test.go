@@ -2,6 +2,9 @@ package dependencycheck
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -654,5 +657,49 @@ func TestSyncVersions_NilConfig(t *testing.T) {
 
 	if err != nil {
 		t.Errorf("SyncVersions() with nil config error = %v", err)
+	}
+}
+
+func TestDependencyCheckerPlugin_CheckSync(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	bad := filepath.Join(dir, "bad.json")
+	for path, content := range map[string]string{good: `{"version":"1.0.0"}`, bad: "{bad"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("failed to write %s: %v", path, err)
+		}
+	}
+	file := func(path, format string) FileConfig {
+		return FileConfig{Path: path, Format: format, Field: "version"}
+	}
+
+	tests := []struct {
+		name    string
+		enabled bool
+		files   []FileConfig
+		wantErr bool
+	}{
+		{name: "no files", enabled: true},
+		{name: "valid JSON", enabled: true, files: []FileConfig{file(good, "json")}},
+		{name: "invalid JSON after a valid one", enabled: true, files: []FileConfig{file(good, "json"), file(bad, "json")}, wantErr: true},
+		{name: "not JSON format", enabled: true, files: []FileConfig{file(bad, "raw")}},
+		{name: "disabled", files: []FileConfig{file(bad, "json")}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dc := NewDependencyChecker(&Config{Enabled: tt.enabled, Files: tt.files})
+
+			err := dc.CheckSync()
+
+			if (err != nil) != tt.wantErr {
+				t.Errorf("CheckSync(): got error %v, want error %t", err, tt.wantErr)
+			}
+			if tt.wantErr && !strings.Contains(err.Error(), bad) {
+				t.Errorf("CheckSync(): got error %v, want one that names %q", err, bad)
+			}
+		})
 	}
 }

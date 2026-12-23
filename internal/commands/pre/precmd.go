@@ -56,6 +56,11 @@ func runPreCmd(ctx context.Context, cmd *cli.Command, cfg *config.Config, regist
 		return err
 	}
 
+	// Refuse a file that the sync cannot write, before a version file changes.
+	if err := depsync.CheckDependencies(registry); err != nil {
+		return err
+	}
+
 	// Handle single-module mode
 	if execCtx.IsSingleModule() {
 		return runSingleModulePre(execCtx.Path, label, isInc, registry)

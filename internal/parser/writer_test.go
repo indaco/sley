@@ -570,3 +570,281 @@ func TestSetNestedValue(t *testing.T) {
 		})
 	}
 }
+
+func TestWriter_WriteJSON_InvalidFileIsUnchanged(t *testing.T) {
+	t.Parallel()
+	const obj = `{"version": "1.0.0"}` + "\n"
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "empty file", content: ""},
+		{name: "only spaces", content: "  \n\t\n"},
+		{name: "damaged start", content: "{bad\n"},
+		{name: "conflict markers around the object", content: "<<<<<<< a\n" + obj + "=======\n" + obj + ">>>>>>> b\n"},
+		{name: "conflict markers in the object", content: "{\n<<<<<<< a\n\"version\": \"1.0.0\"\n=======\n\"version\": \"1.0.1\"\n>>>>>>> b\n}\n"},
+		{name: "byte order mark", content: "\ufeff" + obj},
+		{name: "comment before the object", content: "// app\n" + obj},
+		{name: "comment in the object", content: "{\n// app\n\"version\": \"1.0.0\"\n}\n"},
+		{name: "trailing comma", content: `{"version": "1.0.0",}`},
+		{name: "missing closing brace", content: `{"version": "1.0.0"`},
+		{name: "two objects", content: obj + obj},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: "version"}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			wantErr := `failed to parse JSON in "/package.json"`
+			if err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("Write(): got error %v, want %q", err, wantErr)
+			}
+			got, ok := fs.GetFile("/package.json")
+			if !ok || string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteJSON_KeepsValidFile(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+		want    string
+	}{
+		{
+			name:    "key order and tabs",
+			content: "{\n\t\"z\": 1,\n\t\"version\": \"1.0.0\",\n\t\"a\": 2\n}\n",
+			field:   "version",
+			want:    "{\n\t\"z\": 1,\n\t\"version\": \"2.0.0\",\n\t\"a\": 2\n}\n",
+		},
+		{
+			name:    "top-level array",
+			content: `[{"version": "1.0.0"}]` + "\n",
+			field:   "0.version",
+			want:    `[{"version": "2.0.0"}]` + "\n",
+		},
+		{
+			name:    "array element",
+			content: `{"pkgs": [{"version": "1.0.0"}]}` + "\n",
+			field:   "pkgs.0.version",
+			want:    `{"pkgs": [{"version": "2.0.0"}]}` + "\n",
+		},
+		{
+			name:    "number out of float range",
+			content: `{"version": "1.0.0", "n": 1e999}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0", "n": 1e999}` + "\n",
+		},
+		{
+			name:    "empty key",
+			content: `{"packages": {"": {"version": "1.0.0"}}}` + "\n",
+			field:   "packages..version",
+			want:    `{"packages": {"": {"version": "2.0.0"}}}` + "\n",
+		},
+		{
+			name:    "escaped dot",
+			content: `{"a.b": {"version": "1.0.0"}}` + "\n",
+			field:   `a\.b.version`,
+			want:    `{"a.b": {"version": "2.0.0"}}` + "\n",
+		},
+		{
+			name:    "every array element",
+			content: `{"p": [{"v": "1.0.0"}, {"v": "1.0.0"}]}` + "\n",
+			field:   "p.#.v",
+			want:    `{"p": [{"v": "2.0.0"}, {"v": "2.0.0"}]}` + "\n",
+		},
+		{
+			name:    "appended array element",
+			content: `{"v": ["1.0.0"]}` + "\n",
+			field:   "v.-1",
+			want:    `{"v": ["1.0.0","2.0.0"]}` + "\n",
+		},
+		{
+			name:    "null target",
+			content: `{"version": null}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0"}` + "\n",
+		},
+		{
+			name:    "version is already current",
+			content: `{"version": "2.0.0"}` + "\n",
+			field:   "version",
+			want:    `{"version": "2.0.0"}` + "\n",
+		},
+		{
+			name:    "missing field",
+			content: `{"name": "app"}` + "\n",
+			field:   "version",
+			want:    `{"name": "app","version":"2.0.0"}` + "\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: tt.field}
+			if err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0"); err != nil {
+				t.Fatalf("Write(): got error %v, want nil", err)
+			}
+			got, _ := fs.GetFile("/package.json")
+			if string(got) != tt.want {
+				t.Errorf("file: got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteJSON_FieldDoesNotFit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{name: "string root", content: `"1.2.0"`, field: "version"},
+		{name: "number root", content: `42`, field: "version"},
+		{name: "boolean root", content: `true`, field: "version"},
+		{name: "null root", content: `null`, field: "version"},
+		{name: "string parent", content: `{"package": "app"}`, field: "package.version"},
+		{name: "null parent", content: `{"package": null}`, field: "package.version"},
+		{name: "scalar array element", content: `{"pkgs": ["app"]}`, field: "pkgs.0.version"},
+		{name: "object target", content: `{"version": {"major": 1}}`, field: "version"},
+		{name: "array target", content: `{"version": [1, 2]}`, field: "version"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: tt.field}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), "does not fit") {
+				t.Errorf("Write(): got error %v, want a field that does not fit", err)
+			}
+			if got, _ := fs.GetFile("/package.json"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteJSON_VersionNotVisible(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{name: "duplicate key", content: `{"version": "1.0.0", "version": "1.0.0"}`, field: "version"},
+		{name: "duplicate parent", content: `{"a": {"version": "1.0.0"}, "a": {"x": 1}}`, field: "a.version"},
+		{name: "query with no match", content: `{"p": []}`, field: "p.#.v"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/package.json", []byte(tt.content))
+
+			cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: tt.field}
+			err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), "does not give the new version") {
+				t.Errorf("Write(): got error %v, want a version that readers do not see", err)
+			}
+			if got, _ := fs.GetFile("/package.json"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_Check(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  Format
+		field   string
+		content string
+		wantErr string
+	}{
+		{name: "valid JSON", format: FormatJSON, field: "version", content: `{"version": "1.0.0"}`},
+		{name: "invalid JSON", format: FormatJSON, field: "version", content: "{bad", wantErr: "failed to parse JSON"},
+		{name: "wrong shape", format: FormatJSON, field: "version", content: `42`, wantErr: "does not fit"},
+		{name: "duplicate key", format: FormatJSON, field: "version", content: `{"version":"1","version":"1"}`, wantErr: "does not give the new version"},
+		{name: "no field", format: FormatJSON, content: `{}`, wantErr: "field is required"},
+		{name: "missing file", format: FormatJSON, field: "version", wantErr: "failed to read file"},
+		{name: "other format", format: FormatYAML, field: "version", content: ": bad"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			if tt.content != "" {
+				fs.SetFile("/f", []byte(tt.content))
+			}
+
+			err := NewWriter(fs).Check(t.Context(), FileConfig{Path: "/f", Format: tt.format, Field: tt.field})
+
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("Check(): got error %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("Check(): got error %v, want %q", err, tt.wantErr)
+			}
+			if got, _ := fs.GetFile("/f"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteJSON_PathNotAccepted(t *testing.T) {
+	t.Parallel()
+	const content = `{"pkgs": []}`
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/package.json", []byte(content))
+
+	cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: "pkgs.name"}
+	err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+	if err == nil || !strings.Contains(err.Error(), "failed to set version") {
+		t.Errorf("Write(): got error %v, want a rejected path", err)
+	}
+	if got, _ := fs.GetFile("/package.json"); string(got) != content {
+		t.Errorf("file: got %q, want %q", got, content)
+	}
+}
+
+func TestWriter_WriteJSON_FileWithProbeText(t *testing.T) {
+	t.Parallel()
+	const content = `{"version":"1.0.0","version":"1.0.0","x":"sley-version-probe"}`
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/package.json", []byte(content))
+
+	cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: "version"}
+	err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+	if err == nil || !strings.Contains(err.Error(), "reserved text") {
+		t.Errorf("Write(): got error %v, want the reserved text refused", err)
+	}
+	if got, _ := fs.GetFile("/package.json"); string(got) != content {
+		t.Errorf("file: got %q, want %q", got, content)
+	}
+}

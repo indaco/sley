@@ -11,6 +11,7 @@ import (
 
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
 	"github.com/indaco/sley/internal/workspace"
@@ -722,5 +723,35 @@ func TestPrintQuietSummary(t *testing.T) {
 				t.Errorf("expected output to contain %q, got %q", tt.expected, output)
 			}
 		})
+	}
+}
+
+func TestCLI_PreCommand_RefusedDependencyFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	versionPath := testutils.WriteTempVersionFile(t, tmpDir, "1.2.3")
+	pkg := filepath.Join(tmpDir, "package.json")
+	if err := os.WriteFile(pkg, []byte("{bad"), 0o600); err != nil {
+		t.Fatalf("failed to write package.json: %v", err)
+	}
+
+	registry := plugins.NewPluginRegistry()
+	checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+		Enabled:  true,
+		AutoSync: true,
+		Files:    []dependencycheck.FileConfig{{Path: pkg, Field: "version", Format: "json"}},
+	})
+	if err := registry.RegisterDependencyChecker(checker); err != nil {
+		t.Fatalf("failed to register the checker: %v", err)
+	}
+	cfg := &config.Config{Path: versionPath}
+	appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+	err := appCli.Run(t.Context(), []string{"sley", "pre", "--label", "rc", "--path", versionPath})
+
+	if err == nil || !strings.Contains(err.Error(), "package.json") {
+		t.Errorf("pre: got error %v, want one that names package.json", err)
+	}
+	if got := testutils.ReadTempVersionFile(t, tmpDir); got != "1.2.3" {
+		t.Errorf(".version: got %q, want %q", got, "1.2.3")
 	}
 }
