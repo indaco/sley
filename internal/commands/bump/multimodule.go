@@ -139,6 +139,8 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 // runPreBumpPhase runs extension hooks and validations for all modules before any
 // version writes. This ensures all modules pass validation before committing to bumps.
 func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks bool) error {
+	// All hooks run before the first validation: the hook of one module can
+	// change the version of a different module.
 	for _, mod := range modules {
 		effectiveCfg := resolveModuleConfig(cfg, deriveModulePath(mod.RelPath), mod.Dir)
 
@@ -151,6 +153,14 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		// Pre-bump extension hooks (may modify .version file)
 		if err := runPreBumpExtensionHooks(ctx, effectiveCfg, mod.Path, result.NewVersion.String(), result.PreviousVersion.String(), bumpTypeStr, skipHooks); err != nil {
 			return fmt.Errorf("module %s: pre-bump hooks: %w", mod.Name, err)
+		}
+	}
+
+	for _, mod := range modules {
+		// Preview again: validate the version that Execute calculates.
+		result, err := op.Preview(ctx, mod.Path)
+		if err != nil {
+			return fmt.Errorf("module %s: preview failed: %w", mod.Name, err)
 		}
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)

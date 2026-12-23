@@ -14,6 +14,7 @@ import (
 	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
+	"github.com/indaco/sley/internal/plugins/versionvalidator"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
 	"github.com/urfave/cli/v3"
@@ -947,6 +948,100 @@ func TestBumpAuto_ChecksDependenciesAfterPreBumpHooks(t *testing.T) {
 				if string(got) != want {
 					t.Errorf("%s: got %q, want %q", path, got, want)
 				}
+			}
+		})
+	}
+}
+
+// writePreBumpHook writes an extension in dir with a pre-bump hook that runs body.
+func writePreBumpHook(t *testing.T, dir, body string) config.ExtensionConfig {
+	t.Helper()
+	ext := filepath.Join(dir, "ext")
+	if err := os.MkdirAll(ext, 0o700); err != nil {
+		t.Fatalf("failed to create the extension directory: %v", err)
+	}
+	for name, content := range map[string]string{
+		"extension.yaml": "name: ext\nversion: 1.0.0\ndescription: d\nauthor: a\n" +
+			"repository: https://github.com/test/test\nentry: hook.sh\nhooks:\n  - pre-bump\n",
+		"hook.sh": "#!/bin/sh\nread input\n" + body + "\necho '{\"success\": true}'\n",
+	} {
+		if err := os.WriteFile(filepath.Join(ext, name), []byte(content), 0o700); err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+	return config.ExtensionConfig{Name: "ext", Path: ext, Enabled: true}
+}
+
+// evenMinorRegistry returns a registry that refuses an odd minor version.
+func evenMinorRegistry(t *testing.T) *plugins.PluginRegistry {
+	t.Helper()
+	registry := plugins.NewPluginRegistry()
+	validator := versionvalidator.NewVersionValidator(&versionvalidator.Config{
+		Enabled: true,
+		Rules:   []versionvalidator.Rule{{Type: versionvalidator.RuleRequireEvenMinor, Enabled: true}},
+	})
+	if err := registry.RegisterVersionValidator(validator); err != nil {
+		t.Fatalf("failed to register the version validator: %v", err)
+	}
+	return registry
+}
+
+// The validations must apply to the version that bump auto writes.
+func TestBumpAuto_ValidatesAfterPreBumpHooks(t *testing.T) {
+	const refusal = "even minor version"
+
+	tests := []struct {
+		name    string
+		start   string
+		hook    string // runs in the project directory
+		args    []string
+		noSync  bool // the sync file does not exist before the hook
+		wantErr string
+		want    string // .version after the bump; empty means do not check
+	}{
+		{name: "hook writes a refused version", start: "1.2.0", hook: "echo 1.3.0 > .version", wantErr: refusal},
+		{name: "hook repairs a refused version", start: "1.3.0", hook: "echo 1.4.0 > .version", want: "1.4.0"},
+		{name: "hook creates a missing sync file", start: "1.2.0", hook: `echo '{"version":"1.2.0"}' > a.json`, noSync: true, want: "1.2.1"},
+		{name: "skip hooks still validates", start: "1.3.0", hook: "echo 1.4.0 > .version", args: []string{"--skip-hooks"}, wantErr: refusal, want: "1.3.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			versionPath := testutils.WriteTempVersionFile(t, dir, tt.start)
+			jsonPath := filepath.Join(dir, "a.json")
+			if !tt.noSync {
+				if err := os.WriteFile(jsonPath, []byte(`{"version":"1.2.0"}`), 0o600); err != nil {
+					t.Fatalf("failed to write a.json: %v", err)
+				}
+			}
+
+			registry := evenMinorRegistry(t)
+			checker := dependencycheck.NewDependencyChecker(&dependencycheck.Config{
+				Enabled:  true,
+				AutoSync: true,
+				Files:    []dependencycheck.FileConfig{{Path: jsonPath, Format: "json", Field: "version"}},
+			})
+			if err := registry.RegisterDependencyChecker(checker); err != nil {
+				t.Fatalf("failed to register dependency checker: %v", err)
+			}
+			cfg := &config.Config{
+				Path:       versionPath,
+				Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+tt.hook)},
+			}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+			args := append([]string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"}, tt.args...)
+			err := appCli.Run(t.Context(), args)
+
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("bump auto: got error %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("bump auto: got error %v, want %q", err, tt.wantErr)
+			}
+			if got := testutils.ReadTempVersionFile(t, dir); tt.want != "" && got != tt.want {
+				t.Errorf(".version: got %q, want %q", got, tt.want)
 			}
 		})
 	}

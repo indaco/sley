@@ -203,32 +203,9 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 	next = setBuildMetadata(current, next, meta, isPreserveMeta)
 
-	// Execute all pre-bump validations
-	if err := executePreBumpValidations(registry, next, current, "auto"); err != nil {
+	next, err = runAutoPreBumpPhase(ctx, cfg, registry, path, current, next, skipHooks)
+	if err != nil {
 		return err
-	}
-
-	// Run pre-bump extension hooks
-	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
-		return err
-	}
-
-	// Re-read the version file in case an extension modified it.
-	// If the extension changed the version, use it directly without additional bumping.
-	// This is important when commit-parser: false - the extension sets the definitive version.
-	if !skipHooks {
-		updatedVersion, err := semver.ReadVersion(path)
-		if err != nil {
-			return fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
-		}
-		// If the version file was modified by an extension, use the extension's version as-is
-		if updatedVersion.String() != current.String() {
-			next = updatedVersion
-		}
-		// A hook can change a sync file after the first check.
-		if err := operations.CheckDependencies(registry); err != nil {
-			return err
-		}
 	}
 
 	if err := semver.SaveVersion(path, next); err != nil {
@@ -252,6 +229,31 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 
 	printer.PrintFaint(fmt.Sprintf("Bumped version from %s to %s", current.String(), printer.Info(next.String())))
 	return nil
+}
+
+// runAutoPreBumpPhase runs the pre-bump hooks and then the validations. It
+// returns the version to write, which is the version of a hook that sets one.
+func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (semver.SemVersion, error) {
+	if err := runPreBumpExtensionHooks(ctx, cfg, path, next.String(), current.String(), "auto", skipHooks); err != nil {
+		return semver.SemVersion{}, err
+	}
+
+	// If a hook changed the version file, use that version without another bump.
+	// This is important when commit-parser is false: the hook sets the version.
+	if !skipHooks {
+		updated, err := semver.ReadVersion(path)
+		if err != nil {
+			return semver.SemVersion{}, fmt.Errorf("failed to re-read version after pre-bump hooks: %w", err)
+		}
+		if updated.String() != current.String() {
+			next = updated
+		}
+	}
+
+	if err := executePreBumpValidations(registry, next, current, "auto"); err != nil {
+		return semver.SemVersion{}, err
+	}
+	return next, nil
 }
 
 // getNextVersion determines the next semantic version based on the provided label,

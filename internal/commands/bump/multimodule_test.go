@@ -423,3 +423,60 @@ func TestPostBumpErrorCollection(t *testing.T) {
 		})
 	}
 }
+
+/* ------------------------------------------------------------------------- */
+/* PRE-BUMP PHASE TESTS                                                      */
+/* ------------------------------------------------------------------------- */
+
+// The validations must run after the pre-bump hooks of all modules.
+func TestRunPreBumpPhase_ValidatesAfterAllHooks(t *testing.T) {
+	tests := []struct {
+		name    string
+		hook    string // runs in the workspace directory
+		args    []string
+		wantErr string
+		wantA   string
+		wantB   string
+	}{
+		{
+			name:    "later hook changes the first module",
+			hook:    "if [ -f ran ]; then echo 1.3.0 > ma/.version; fi; touch ran",
+			args:    []string{"patch"},
+			wantErr: "module ma: validation failed",
+			wantA:   "1.3.0", wantB: "1.2.0",
+		},
+		{
+			name:    "hook leaves an unreadable version file",
+			hook:    "echo bad > ma/.version",
+			args:    []string{"patch"},
+			wantErr: "module ma: preview failed",
+			wantA:   "bad", wantB: "1.2.0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			setupMultiModuleWorkspaceWithVersion(t, dir, map[string]string{"ma": "1.2.0", "mb": "1.2.0"})
+			t.Chdir(dir)
+
+			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "cd '"+dir+"'\n"+tt.hook)}}
+			app := buildMultiModuleCLI(cfg, evenMinorRegistry(t))
+
+			args := append(append([]string{"sley", "bump"}, tt.args...), "--all")
+			err := app.Run(t.Context(), args)
+
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("bump: got error %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("bump: got error %v, want %q", err, tt.wantErr)
+			}
+			for module, want := range map[string]string{"ma": tt.wantA, "mb": tt.wantB} {
+				if got := readModuleVersionFromDir(t, dir, module); got != want {
+					t.Errorf("%s: got %q, want %q", module, got, want)
+				}
+			}
+		})
+	}
+}
