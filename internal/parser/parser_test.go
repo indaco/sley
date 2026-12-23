@@ -602,3 +602,40 @@ func TestReader_ReadJSON_LargeNumbers(t *testing.T) {
 		})
 	}
 }
+
+func TestReader_ReadYAML_ByteOrderMark(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		field   string
+		want    string
+		wantErr string
+	}{
+		{name: "mark before the field", content: "\ufeffversion: 1.2.3\n", field: "version", want: "1.2.3"},
+		{name: "mark before another key", content: "\ufeffname: app\nversion: 1.2.3\n", field: "version", want: "1.2.3"},
+		{name: "mark before a comment", content: "\ufeff# app\napp:\n  version: 1.2.3\n", field: "app.version", want: "1.2.3"},
+		{name: "only a mark", content: "\ufeff", field: "version", wantErr: `failed to parse YAML in "/f": the document is empty`},
+		{name: "empty file", content: "", field: "version", wantErr: `failed to parse YAML in "/f": the document is empty`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/f", []byte(tt.content))
+
+			got, err := NewReader(fs).ReadVersion(t.Context(), FileConfig{Path: "/f", Format: FormatYAML, Field: tt.field})
+
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("ReadVersion(): got error %v, want none", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("ReadVersion(): got error %v, want %q", err, tt.wantErr)
+			}
+			if got != tt.want {
+				t.Errorf("ReadVersion(): got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

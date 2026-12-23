@@ -899,3 +899,19 @@ func TestService_Discover_MultiModule_SyncCandidatesExcludeVersionFiles(t *testi
 		t.Errorf("expected at least 1 manifest sync candidate, got %d", manifestCount)
 	}
 }
+
+func TestService_Discover_ManifestWithByteOrderMark(t *testing.T) {
+	t.Parallel()
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/project/.version", []byte("1.0.0\n"))
+	fs.SetFile("/project/Chart.yaml", []byte("\ufeffversion: 1.0.0\n"))
+
+	result, err := NewService(fs, nil).Discover(t.Context(), "/project")
+	if err != nil {
+		t.Fatalf("Discover(): got error %v, want none", err)
+	}
+
+	if len(result.Manifests) != 1 || result.Manifests[0].Version != "1.0.0" {
+		t.Errorf("Manifests: got %+v, want Chart.yaml at version 1.0.0", result.Manifests)
+	}
+}

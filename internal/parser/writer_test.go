@@ -1,7 +1,9 @@
 package parser
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -918,5 +920,132 @@ func TestWriter_AddsMissingField(t *testing.T) {
 				t.Errorf("file: got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestWriter_WriteYAML_ChangesOnlyTheVersion(t *testing.T) {
+	t.Parallel()
+	// A "§" marks the place of the version. The field is "version" if not set.
+	tests := []struct {
+		name    string
+		content string
+		field   string
+		old     string
+	}{
+		{name: "second document", content: "version: §\n---\nkind: ConfigMap\n"},
+		{name: "version in both documents", content: "version: §\n---\nversion: 1.0.0\n"},
+		{name: "empty second document", content: "version: §\n---\n"},
+		{name: "comment before the separator", content: "# app\n---\nversion: §\n"},
+		{name: "YAML directive", content: "%YAML 1.2\n---\nversion: §\n"},
+		{name: "end marker", content: "version: §\n...\n"},
+		{name: "comments, key order and double quotes", content: "# top\nz: 1\nversion: \"§\" # keep\na: 2\n"},
+		{name: "single quotes", content: "version: '§'\n"},
+		{name: "key in double quotes", content: "\"version\": §\n"},
+		{name: "key in single quotes", content: "'version': §\n"},
+		{name: "empty string", content: "version: \"§\"\n", old: `""`},
+		{name: "other values", content: "a: 1.10\nb: 0755\nc: 0x1F\nd: .nan\nversion: §\n"},
+		{name: "aliases in other fields", content: "base: &b\n  x: 1\nuse: *b\nversion: §\n"},
+		{name: "nested field with the same value above it", content: "version: 1.0.0\napp:\n  version: §\n", field: "app.version"},
+		{name: "flow map after multibyte text", content: "app: {name: \"àéî\", version: §}\n", field: "app.version"},
+		{name: "after block text", content: "# é\ntext: |\n  àé\n  two\nversion: §\n"},
+		{name: "CRLF", content: "name: app\r\nversion: §\r\nx: 1\r\n"},
+		{name: "CRLF with comments and blank lines", content: "a: 1 # c\r\n# c\r\n\r\nversion: \"§\" # c\r\n"},
+		{name: "tab before the value", content: "version:\t§\n"},
+		{name: "tabs before a quoted value", content: "a:\t1\nversion:\t\t\"§\"\n"},
+		{name: "no newline at the end", content: "version: §"},
+		{name: "byte order mark", content: "\ufeffversion: §\n"},
+		{name: "byte order mark before another key", content: "\ufeffname: app\nversion: §\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			content := strings.Replace(tt.content, "§", "1.0.0", 1)
+			want := strings.Replace(tt.content, "§", "2.0.0-rc.1", 1)
+			if tt.old != "" {
+				content = strings.Replace(tt.content, `"§"`, tt.old, 1)
+			}
+			field := cmp.Or(tt.field, "version")
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/chart.yaml", []byte(content))
+			cfg := FileConfig{Path: "/chart.yaml", Format: FormatYAML, Field: field}
+
+			if err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0-rc.1"); err != nil {
+				t.Fatalf("Write(): got error %v, want none", err)
+			}
+			if got, _ := fs.GetFile("/chart.yaml"); string(got) != want {
+				t.Errorf("file: got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteYAML_RefusedFileIsUnchanged(t *testing.T) {
+	t.Parallel()
+	const (
+		notString   = "is not a string"
+		notFound    = "not found"
+		unsupported = `cannot edit field "version" in "/chart.yaml"`
+	)
+	tests := []struct {
+		name    string
+		content string
+		field   string
+		wantErr string
+	}{
+		{name: "map value", content: "version:\n  major: 1\n", wantErr: notString},
+		{name: "list value", content: "version:\n  - 1.0.0\n", wantErr: notString},
+		{name: "number value", content: "version: 1.2\n", wantErr: notString},
+		{name: "null value", content: "version:\n", wantErr: notString},
+		{name: "missing field", content: "name: app\n", wantErr: notFound},
+		{name: "missing nested field", content: "app:\n  name: x\n", field: "app.version", wantErr: notFound},
+		{name: "field only in the second document", content: "name: app\n---\nversion: 1.0.0\n", wantErr: notFound},
+		{name: "anchor", content: "version: &v 1.0.0\napp: *v\n", wantErr: unsupported},
+		{name: "alias", content: "v: &v 1.0.0\nversion: *v\n", wantErr: unsupported},
+		{name: "merged field", content: "base: &b\n  version: 1.0.0\n<<: *b\n", wantErr: unsupported},
+		{name: "parent with an anchor", content: "app: &a\n  version: 1.0.0\n", field: "app.version", wantErr: `cannot edit field "app.version"`},
+		{name: "tag", content: "version: !!str 1.0.0\n", wantErr: unsupported},
+		{name: "block text", content: "version: |-\n  1.0.0\n", wantErr: unsupported},
+		{name: "escape", content: "version: \"1\\u002e0.0\"\n", wantErr: unsupported},
+		{name: "explicit key", content: "? version\n: 1.0.0\n", wantErr: unsupported},
+		{name: "keys that differ only by a tab", content: "a\tb: 1\na b: 2\nversion: 1.0.0\n", wantErr: unsupported},
+		{name: "CR line ends", content: "name: app\rversion: 1.0.0\r", wantErr: unsupported},
+		{name: "second document does not parse", content: "version: 1.0.0\n---\na: [\n", wantErr: "failed to parse YAML"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			fs.SetFile("/chart.yaml", []byte(tt.content))
+			cfg := FileConfig{Path: "/chart.yaml", Format: FormatYAML, Field: cmp.Or(tt.field, "version")}
+			writer := NewWriter(fs)
+
+			for name, err := range map[string]error{
+				"Check": writer.Check(t.Context(), cfg),
+				"Write": writer.Write(t.Context(), cfg, "2.0.0"),
+			} {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("%s(): got error %v, want %q", name, err, tt.wantErr)
+				}
+			}
+			if got, _ := fs.GetFile("/chart.yaml"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestWriter_WriteYAML_WriteError(t *testing.T) {
+	t.Parallel()
+	writeErr := errors.New("disk full")
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/chart.yaml", []byte("version: 1.0.0\n"))
+	fs.WriteErr = writeErr
+
+	err := NewWriter(fs).Write(t.Context(), FileConfig{Path: "/chart.yaml", Format: FormatYAML, Field: "version"}, "2.0.0")
+
+	if !errors.Is(err, writeErr) {
+		t.Errorf("Write(): got error %v, want %v", err, writeErr)
 	}
 }
