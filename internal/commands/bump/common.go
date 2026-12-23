@@ -103,6 +103,11 @@ func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, pre
 		return err
 	}
 
+	return executeVersionValidations(registry, newVersion, previousVersion, bumpType)
+}
+
+// executeVersionValidations runs the validations of the version that sley writes.
+func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType string) error {
 	// Validate version policy before bumping
 	if err := validateVersionPolicy(registry, newVersion, previousVersion, bumpType); err != nil {
 		return err

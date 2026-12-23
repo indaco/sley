@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
+	"github.com/indaco/sley/internal/plugins/releasegate"
 
 	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/config"
@@ -1071,5 +1072,73 @@ func TestBumpAuto_RestoresWhenTheWriteFails(t *testing.T) {
 	}
 	if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || !strings.Contains(err.Error(), "restore") {
 		t.Errorf("bump auto: got error %v (%v), want a restore error too", err, fileErr)
+	}
+}
+
+// gateGit is a git repository that is dirty when path changes.
+type gateGit struct{ path, original, branch string }
+
+func (g gateGit) IsWorktreeClean() (bool, error) {
+	data, err := os.ReadFile(g.path)
+	return string(data) == g.original, err
+}
+func (g gateGit) GetCurrentBranch() (string, error)      { return g.branch, nil }
+func (g gateGit) GetRecentCommits(int) ([]string, error) { return nil, nil }
+
+// The release gate is about the state before the bump. It must not see the
+// edits of a hook, and a refusal must not run a hook.
+func TestBumpAuto_RunsTheReleaseGateBeforeHooks(t *testing.T) {
+	tests := []struct {
+		name    string
+		branch  string
+		args    []string
+		wantErr string
+		want    string
+		wantRun bool
+	}{
+		{name: "hook edits the version file of a clean tree", branch: "main", want: "1.4.0", wantRun: true},
+		{name: "blocked branch runs no hook", branch: "wip", wantErr: "not allowed", want: "1.2.0"},
+		{name: "skip hooks still runs the gate", branch: "wip", args: []string{"--skip-hooks"}, wantErr: "not allowed", want: "1.2.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			versionPath := testutils.WriteTempVersionFile(t, dir, "1.2.0")
+			original, err := os.ReadFile(versionPath)
+			if err != nil {
+				t.Fatalf("failed to read the version file: %v", err)
+			}
+			marker := filepath.Join(dir, "ran")
+			registry := plugins.NewPluginRegistry()
+			gate := releasegate.NewReleaseGateWithOps(&releasegate.Config{
+				Enabled:              true,
+				RequireCleanWorktree: true,
+				BlockedBranches:      []string{"wip"},
+			}, gateGit{path: versionPath, original: string(original), branch: tt.branch})
+			if err := registry.RegisterReleaseGate(gate); err != nil {
+				t.Fatalf("failed to register the release gate: %v", err)
+			}
+			cfg := &config.Config{
+				Path:       versionPath,
+				Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'; echo 1.4.0 > '"+versionPath+"'")},
+			}
+			appCli := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+			err = appCli.Run(t.Context(), append([]string{"sley", "bump", "auto", "--path", versionPath, "--no-infer"}, tt.args...))
+
+			if tt.wantErr == "" && err != nil {
+				t.Errorf("bump auto: got error %v, want no error", err)
+			}
+			if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("bump auto: got error %v, want %q", err, tt.wantErr)
+			}
+			if got := testutils.ReadTempVersionFile(t, dir); got != tt.want {
+				t.Errorf(".version: got %q, want %q", got, tt.want)
+			}
+			if _, err := os.Stat(marker); (err == nil) != tt.wantRun {
+				t.Errorf("hook ran: got %t, want %t", err == nil, tt.wantRun)
+			}
+		})
 	}
 }

@@ -231,10 +231,17 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 	return nil
 }
 
-// runAutoPreBumpPhase runs the pre-bump hooks and then the validations. It
-// returns the version to write, which is the version of a hook that sets one,
-// and a function that restores the version file after a failed write.
+// runAutoPreBumpPhase runs the release gate, the pre-bump hooks and then the
+// version validations. It returns the version to write, which is the version of
+// a hook that sets one, and a function that restores the version file after a
+// failed write.
 func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, path string, current, next semver.SemVersion, skipHooks bool) (version semver.SemVersion, restore func(cause error) error, err error) {
+	// The gate is about the state before the bump: it runs before a hook can
+	// change the worktree.
+	if err := validateReleaseGate(registry, next, current, "auto"); err != nil {
+		return semver.SemVersion{}, nil, err
+	}
+
 	// A refused bump must not leave the version of a hook: a retry finds no
 	// change then, and bumps that version again.
 	undo, err := snapshotVersionFiles(path)
@@ -263,7 +270,7 @@ func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plug
 		}
 	}
 
-	if err := executePreBumpValidations(registry, next, current, "auto"); err != nil {
+	if err := executeVersionValidations(registry, next, current, "auto"); err != nil {
 		return semver.SemVersion{}, nil, err
 	}
 	return next, undo, nil
