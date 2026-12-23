@@ -137,6 +137,9 @@ func TestRegression_PreChecksJSONFilesBeforeWrite(t *testing.T) {
 			if !tt.wantErr {
 				return
 			}
+			if !strings.Contains(out, "b.json") {
+				t.Errorf("pre: got output %q, want one that names b.json", out)
+			}
 			want := map[string]string{"a.json": valid, "b.json": tt.bad}
 			for _, v := range tt.versions {
 				want[v] = "1.2.0\n"
