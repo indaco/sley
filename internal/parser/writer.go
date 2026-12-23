@@ -98,30 +98,33 @@ func (w *Writer) updateJSON(ctx context.Context, path, field, version string) ([
 		return nil, fmt.Errorf("failed to parse JSON in %q: %w", path, err)
 	}
 
-	// Use sjson to update only the specified field, preserving structure and field order
-	updated, err := sjson.SetBytes(data, field, version)
+	// sjson updates only the specified field, and keeps the structure and the key order.
+	set := func(value string) ([]byte, error) {
+		out, err := sjson.SetBytes(data, field, value)
+		if err != nil {
+			return nil, fmt.Errorf("failed to set version in %q: %w", path, err)
+		}
+		return out, nil
+	}
+	// Probe with a value that no file has. It shows the result of the write,
+	// also when the file has the new version already.
+	probed, err := set(versionProbe)
 	if err != nil {
-		return nil, fmt.Errorf("failed to set version in %q: %w", path, err)
+		return nil, err
 	}
 
 	// sjson also replaces a value of the wrong shape, and drops its content.
-	after, err := decodeJSON(updated)
+	after, err := decodeJSON(probed)
 	if err != nil || !keepsContent(before, after) {
 		return nil, fmt.Errorf("field %q does not fit the content of %q", field, path)
 	}
 
 	// With duplicate keys, sjson changes the first and readers take the last.
-	// A probe shows this, also when the file has the new version already.
-	probed, err := sjson.SetBytes(data, field, versionProbe)
-	if err != nil {
-		return nil, fmt.Errorf("failed to set version in %q: %w", path, err)
-	}
-	seen, err := decodeJSON(probed)
-	if err != nil || !containsString(seen, versionProbe) {
+	if !containsString(after, versionProbe) {
 		return nil, fmt.Errorf("field %q in %q does not give the new version", field, path)
 	}
 
-	return updated, nil
+	return set(version)
 }
 
 // versionProbe is a value that no version file contains.

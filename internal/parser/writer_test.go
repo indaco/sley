@@ -814,3 +814,20 @@ func TestWriter_Check(t *testing.T) {
 		})
 	}
 }
+
+func TestWriter_WriteJSON_PathNotAccepted(t *testing.T) {
+	t.Parallel()
+	const content = `{"pkgs": []}`
+	fs := core.NewMockFileSystem()
+	fs.SetFile("/package.json", []byte(content))
+
+	cfg := FileConfig{Path: "/package.json", Format: FormatJSON, Field: "pkgs.name"}
+	err := NewWriter(fs).Write(t.Context(), cfg, "2.0.0")
+
+	if err == nil || !strings.Contains(err.Error(), "failed to set version") {
+		t.Errorf("Write(): got error %v, want a rejected path", err)
+	}
+	if got, _ := fs.GetFile("/package.json"); string(got) != content {
+		t.Errorf("file: got %q, want %q", got, content)
+	}
+}
