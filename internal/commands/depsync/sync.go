@@ -12,3 +12,8 @@ import (
 func SyncDependencies(registry *plugins.PluginRegistry, version semver.SemVersion, bumpedPaths ...string) error {
 	return operations.SyncDependencies(registry, version, bumpedPaths...)
 }
+
+// CheckDependencies delegates to operations.CheckDependencies.
+func CheckDependencies(registry *plugins.PluginRegistry) error {
+	return operations.CheckDependencies(registry)
+}

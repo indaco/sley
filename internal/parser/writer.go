@@ -51,6 +51,17 @@ func (w *Writer) Write(ctx context.Context, cfg FileConfig, version string) erro
 	}
 }
 
+// Check reports why Write would refuse a JSON file. It does not write.
+// Other formats are not checked.
+func (w *Writer) Check(ctx context.Context, cfg FileConfig) error {
+	if cfg.Format != FormatJSON {
+		return nil
+	}
+	// The result does not depend on the version, so the probe stands for it.
+	_, err := w.updateJSON(ctx, cfg.Path, cfg.Field, versionProbe)
+	return err
+}
+
 // writeJSON writes a version to a JSON file using sjson to preserve formatting.
 func (w *Writer) writeJSON(ctx context.Context, path, field, version string) error {
 	updated, err := w.updateJSON(ctx, path, field, version)

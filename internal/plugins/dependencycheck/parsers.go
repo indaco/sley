@@ -100,6 +100,15 @@ func writeJSONVersion(path, field, version string) error {
 	}, version)
 }
 
+// checkJSONFile reports why writeJSONVersion would refuse the file.
+func checkJSONFile(path, field string) error {
+	return getParserWriter().Check(context.Background(), parser.FileConfig{
+		Path:   path,
+		Format: parser.FormatJSON,
+		Field:  field,
+	})
+}
+
 // readYAMLVersion reads a version from a YAML file using dot notation for nested fields.
 func readYAMLVersion(path, field string) (string, error) {
 	return getParserReader().ReadVersion(context.Background(), parser.FileConfig{

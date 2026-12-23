@@ -61,6 +61,21 @@ func SyncDependencies(registry *plugins.PluginRegistry, version semver.SemVersio
 	return nil
 }
 
+// CheckDependencies reports why SyncDependencies would refuse a JSON file.
+// Call it before a version file changes.
+func CheckDependencies(registry *plugins.PluginRegistry) error {
+	dc := registry.GetDependencyChecker()
+	if dc == nil || !dc.IsEnabled() || !dc.GetConfig().AutoSync {
+		return nil
+	}
+
+	if err := dc.CheckSync(); err != nil {
+		return fmt.Errorf("failed to sync dependency versions: %w", err)
+	}
+
+	return nil
+}
+
 // DeriveDependencyName extracts a display name from a file path.
 // For .version files, uses the parent directory name.
 // For other files (package.json, etc.), uses the filename.

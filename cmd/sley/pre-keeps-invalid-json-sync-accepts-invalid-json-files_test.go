@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,83 @@ plugins:
 			}
 			if string(got) != want {
 				t.Errorf("package.json: got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A JSON file that the sync refuses must stop pre before it changes any file.
+func TestRegression_PreChecksJSONFilesBeforeWrite(t *testing.T) {
+	const valid = `{"version": "1.2.0"}` + "\n"
+	const files = `plugins:
+  dependency-check:
+    enabled: true
+    auto-sync: %t
+    files:
+      - {path: a.json, field: version, format: json}
+      - {path: b.json, field: version, format: json}
+`
+
+	tests := []struct {
+		name     string
+		versions []string // .version files that exist
+		args     []string
+		autoSync bool
+		bad      string // content of b.json
+		wantErr  bool
+	}{
+		{name: "one module", versions: []string{".version"}, autoSync: true, bad: "{bad\n", wantErr: true},
+		{name: "wrong shape", versions: []string{".version"}, autoSync: true, bad: "42\n", wantErr: true},
+		{name: "duplicate key", versions: []string{".version"}, autoSync: true, bad: `{"version":"1","version":"1"}`, wantErr: true},
+		{name: "no version file yet", autoSync: true, bad: "{bad\n", wantErr: true},
+		{name: "several modules", versions: []string{"api/.version", "web/.version"}, args: []string{"--all"}, autoSync: true, bad: "{bad\n", wantErr: true},
+		{name: "no auto-sync", versions: []string{".version"}, bad: "{bad\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, content string) {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatalf("failed to create the directory of %s: %v", name, err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatalf("failed to write %s: %v", name, err)
+				}
+			}
+			config := fmt.Sprintf(files, tt.autoSync)
+			if tt.args == nil {
+				config = "path: .version\n" + config
+			}
+			write(".sley.yaml", config)
+			write("a.json", valid)
+			write("b.json", tt.bad)
+			for _, v := range tt.versions {
+				write(v, "1.2.0\n")
+			}
+
+			out, err := runSley(t, dir, append([]string{"pre", "--label", "rc.1"}, tt.args...)...)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("pre: got error %v, want error %t:\n%s", err, tt.wantErr, out)
+			}
+			if !tt.wantErr {
+				return
+			}
+			want := map[string]string{"a.json": valid, "b.json": tt.bad}
+			for _, v := range tt.versions {
+				want[v] = "1.2.0\n"
+			}
+			for name, content := range want {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil || string(got) != content {
+					t.Errorf("%s: got %q (error %v), want %q", name, got, err, content)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".version")); len(tt.versions) == 0 && err == nil {
+				t.Error(".version: got a new file, want none")
 			}
 		})
 	}

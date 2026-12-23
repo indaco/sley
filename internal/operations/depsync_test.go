@@ -15,6 +15,7 @@ type mockDependencyChecker struct {
 	config   *dependencycheck.Config
 	syncErr  error
 	syncCall string // captures the version string passed to SyncVersions
+	checkErr error
 }
 
 func (m *mockDependencyChecker) Name() string                       { return "mock-dep-check" }
@@ -29,6 +30,8 @@ func (m *mockDependencyChecker) SyncVersions(newVersion string) error {
 	m.syncCall = newVersion
 	return m.syncErr
 }
+
+func (m *mockDependencyChecker) CheckSync() error { return m.checkErr }
 
 func newTestRegistry(dc dependencycheck.DependencyChecker) *plugins.PluginRegistry {
 	r := plugins.NewPluginRegistry()
@@ -256,6 +259,39 @@ func TestDeriveDependencyName(t *testing.T) {
 			got := DeriveDependencyName(tt.path)
 			if got != tt.want {
 				t.Errorf("DeriveDependencyName(%q) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckDependencies(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused")
+	checker := func(enabled, auto bool, err error) dependencycheck.DependencyChecker {
+		return &mockDependencyChecker{
+			enabled:  enabled,
+			config:   &dependencycheck.Config{Enabled: enabled, AutoSync: auto},
+			checkErr: err,
+		}
+	}
+
+	tests := []struct {
+		name    string
+		checker dependencycheck.DependencyChecker
+		want    error
+	}{
+		{name: "no checker"},
+		{name: "disabled", checker: checker(false, true, refused)},
+		{name: "no auto-sync", checker: checker(true, false, refused)},
+		{name: "files accepted", checker: checker(true, true, nil)},
+		{name: "file refused", checker: checker(true, true, refused), want: refused},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if err := CheckDependencies(newTestRegistry(tt.checker)); !errors.Is(err, tt.want) {
+				t.Errorf("CheckDependencies(): got error %v, want %v", err, tt.want)
 			}
 		})
 	}

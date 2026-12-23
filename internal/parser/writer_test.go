@@ -773,3 +773,44 @@ func TestWriter_WriteJSON_VersionNotVisible(t *testing.T) {
 		})
 	}
 }
+
+func TestWriter_Check(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		format  Format
+		field   string
+		content string
+		wantErr string
+	}{
+		{name: "valid JSON", format: FormatJSON, field: "version", content: `{"version": "1.0.0"}`},
+		{name: "invalid JSON", format: FormatJSON, field: "version", content: "{bad", wantErr: "failed to parse JSON"},
+		{name: "wrong shape", format: FormatJSON, field: "version", content: `42`, wantErr: "does not fit"},
+		{name: "duplicate key", format: FormatJSON, field: "version", content: `{"version":"1","version":"1"}`, wantErr: "does not give the new version"},
+		{name: "no field", format: FormatJSON, content: `{}`, wantErr: "field is required"},
+		{name: "missing file", format: FormatJSON, field: "version", wantErr: "failed to read file"},
+		{name: "other format", format: FormatYAML, field: "version", content: ": bad"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			fs := core.NewMockFileSystem()
+			if tt.content != "" {
+				fs.SetFile("/f", []byte(tt.content))
+			}
+
+			err := NewWriter(fs).Check(t.Context(), FileConfig{Path: "/f", Format: tt.format, Field: tt.field})
+
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("Check(): got error %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("Check(): got error %v, want %q", err, tt.wantErr)
+			}
+			if got, _ := fs.GetFile("/f"); string(got) != tt.content {
+				t.Errorf("file: got %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
