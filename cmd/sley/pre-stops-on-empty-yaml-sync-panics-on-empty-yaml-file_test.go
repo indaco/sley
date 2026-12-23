@@ -38,7 +38,7 @@ plugins:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeVersionFile(t, dir, "1.2.0")
+			version := writeVersionFile(t, dir, "1.2.0")
 			chart := filepath.Join(dir, "chart.yaml")
 			for path, content := range map[string]string{
 				filepath.Join(dir, ".sley.yaml"): config,
@@ -70,6 +70,10 @@ plugins:
 			}
 			if string(got) != want {
 				t.Errorf("chart.yaml: got %q, want %q", got, want)
+			}
+			// pre writes .version before the sync, also when the sync fails.
+			if got, err := os.ReadFile(version); err != nil || string(got) != "1.2.1-rc.1\n" {
+				t.Errorf(".version: got %q (error %v), want %q", got, err, "1.2.1-rc.1\n")
 			}
 		})
 	}

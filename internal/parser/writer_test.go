@@ -863,6 +863,8 @@ func TestWriter_WriteYAML_EmptyDocumentIsUnchanged(t *testing.T) {
 		{name: "only a separator", content: "---\n", field: "version"},
 		{name: "empty first document", content: "---\n---\nversion: 1.0.0\n", field: "version"},
 		{name: "null", content: "null\n", field: "version"},
+		{name: "anchored null", content: "&a null\n", field: "version"},
+		{name: "only a map tag", content: "!!map\n", field: "version"},
 	}
 
 	for _, tt := range tests {
