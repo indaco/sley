@@ -71,9 +71,13 @@ plugins:
 			if string(got) != want {
 				t.Errorf("chart.yaml: got %q, want %q", got, want)
 			}
-			// pre writes .version before the sync, also when the sync fails.
-			if got, err := os.ReadFile(version); err != nil || string(got) != "1.2.1-rc.1\n" {
-				t.Errorf(".version: got %q (error %v), want %q", got, err, "1.2.1-rc.1\n")
+			// pre checks the file before it changes .version.
+			wantVersion := "1.2.1-rc.1\n"
+			if tt.want == "" {
+				wantVersion = "1.2.0\n"
+			}
+			if got, err := os.ReadFile(version); err != nil || string(got) != wantVersion {
+				t.Errorf(".version: got %q (error %v), want %q", got, err, wantVersion)
 			}
 		})
 	}

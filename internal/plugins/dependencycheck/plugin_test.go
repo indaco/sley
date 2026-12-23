@@ -665,7 +665,9 @@ func TestDependencyCheckerPlugin_CheckSync(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "good.json")
 	bad := filepath.Join(dir, "bad.json")
-	for path, content := range map[string]string{good: `{"version":"1.0.0"}`, bad: "{bad"} {
+	goodYAML := filepath.Join(dir, "good.yaml")
+	badYAML := filepath.Join(dir, "bad.yaml")
+	for path, content := range map[string]string{good: `{"version":"1.0.0"}`, bad: "{bad", goodYAML: "version: 1.0.0\n", badYAML: "a: [\n"} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatalf("failed to write %s: %v", path, err)
 		}
@@ -678,12 +680,14 @@ func TestDependencyCheckerPlugin_CheckSync(t *testing.T) {
 		name    string
 		enabled bool
 		files   []FileConfig
-		wantErr bool
+		wantErr string // the file that the error names
 	}{
 		{name: "no files", enabled: true},
 		{name: "valid JSON", enabled: true, files: []FileConfig{file(good, "json")}},
-		{name: "invalid JSON after a valid one", enabled: true, files: []FileConfig{file(good, "json"), file(bad, "json")}, wantErr: true},
-		{name: "not JSON format", enabled: true, files: []FileConfig{file(bad, "raw")}},
+		{name: "invalid JSON after a valid one", enabled: true, files: []FileConfig{file(good, "json"), file(bad, "json")}, wantErr: bad},
+		{name: "valid YAML", enabled: true, files: []FileConfig{file(goodYAML, "yaml")}},
+		{name: "invalid YAML after a valid one", enabled: true, files: []FileConfig{file(goodYAML, "yaml"), file(badYAML, "yaml")}, wantErr: badYAML},
+		{name: "format without a check", enabled: true, files: []FileConfig{file(bad, "raw")}},
 		{name: "disabled", files: []FileConfig{file(bad, "json")}},
 	}
 
@@ -694,11 +698,11 @@ func TestDependencyCheckerPlugin_CheckSync(t *testing.T) {
 
 			err := dc.CheckSync()
 
-			if (err != nil) != tt.wantErr {
-				t.Errorf("CheckSync(): got error %v, want error %t", err, tt.wantErr)
-			}
-			if tt.wantErr && !strings.Contains(err.Error(), bad) {
-				t.Errorf("CheckSync(): got error %v, want one that names %q", err, bad)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("CheckSync(): got error %v, want none", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("CheckSync(): got error %v, want one that names %q", err, tt.wantErr)
 			}
 		})
 	}

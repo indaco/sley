@@ -195,6 +195,11 @@ appVersion: "1.16.0"`,
 			expected: "1.0.0",
 		},
 		{
+			name:     "byte order mark",
+			content:  "\ufeffversion: 3.2.1\nname: mychart\n",
+			expected: "3.2.1",
+		},
+		{
 			name: "no version",
 			content: `apiVersion: v2
 name: mychart`,
