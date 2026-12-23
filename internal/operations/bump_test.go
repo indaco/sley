@@ -932,6 +932,9 @@ func TestBumpOperation_KeepVersion(t *testing.T) {
 			}
 			op := NewBumpOperation(fs, semver.NewDefaultBumper(), BumpPatch, "", "new", false)
 			op.KeepVersion("/kept/.version")
+			if got, want := op.Keeps(tt.path), tt.path == "/kept/.version"; got != want {
+				t.Errorf("Keeps: got %t, want %t", got, want)
+			}
 			mod := &workspace.Module{Name: "test", Path: tt.path}
 
 			err := op.Execute(t.Context(), mod)

@@ -9,6 +9,8 @@ import (
 
 	"github.com/indaco/sley/internal/apperrors"
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
+	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
@@ -484,5 +486,27 @@ func TestSnapshotVersionFiles_KeepsTheMode(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o664 {
 		t.Errorf("mode: got %v (error %v), want -rw-rw-r--", info, err)
+	}
+}
+
+// A version file that sley cannot read before the hooks stops the bump.
+func TestPreBumpPhase_StopsOnAnUnreadableVersion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".version")
+	marker := filepath.Join(dir, "ran")
+	if err := os.WriteFile(path, []byte("bad\n"), 0o600); err != nil {
+		t.Fatalf("failed to write the version file: %v", err)
+	}
+	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'")}}
+	registry := plugins.NewPluginRegistry()
+	op := operations.NewBumpOperation(core.NewOSFileSystem(), semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
+
+	_, err := runPreBumpPhase(t.Context(), cfg, registry, op, []*workspace.Module{{Name: "ma", Path: path}}, "patch", false, false)
+
+	if err == nil || !strings.Contains(err.Error(), "module ma: preview failed") {
+		t.Errorf("got error %v, want a preview error", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("marker: got error %v, want no hook run", err)
 	}
 }
