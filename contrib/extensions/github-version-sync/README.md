@@ -61,7 +61,7 @@ All configuration options are specified under the `config` key and passed to the
 - **`github-token`** (optional): GitHub token for private repos or higher rate limits
 - **`api-url`** (optional): GitHub API URL for Enterprise instances (default: `"https://api.github.com"`)
 
-The extension writes the version to the `.version` file. Then run `sley bump auto`: it writes a version that the extension sets, if that version differs from the current one. `bump patch`, `minor` and `major` increment that version.
+`sley bump auto` runs the extension as a pre-bump hook. If the version of the extension differs from the current one, sley writes it without an increment. If it is the same, sley increments it. `bump patch`, `minor` and `major` increment that version.
 
 ## Examples
 
@@ -210,7 +210,7 @@ Create a token at: https://github.com/settings/tokens
 
 ### "Version not changing"
 
-Use `sley bump auto`: it writes a version that the extension sets, if that version differs from the current version. `bump patch`, `minor` and `major` increment that version.
+`sley bump auto` runs the extension as a pre-bump hook. If the version of the extension differs from the current one, sley writes it without an increment. If it is the same, sley increments it. `bump patch`, `minor` and `major` increment that version.
 
 ### Using with jq/jaq vs without
 
