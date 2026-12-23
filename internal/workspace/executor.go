@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -122,6 +123,9 @@ func (e *Executor) runSequential(ctx context.Context, modules []*Module, op Oper
 	return results, nil
 }
 
+// errSkipped is the result of a module that fail-fast did not start.
+var errSkipped = errors.New("skipped: a different module failed")
+
 // runParallel executes the operation on all modules in parallel.
 func (e *Executor) runParallel(ctx context.Context, modules []*Module, op Operation) ([]ExecutionResult, error) {
 	results := make([]ExecutionResult, len(modules))
@@ -142,6 +146,7 @@ func (e *Executor) runParallel(ctx context.Context, modules []*Module, op Operat
 
 			// Check if we should skip due to fail-fast (lock-free)
 			if e.failFast && failed.Load() {
+				results[idx] = ExecutionResult{Module: module, OldVersion: module.CurrentVersion, Error: errSkipped}
 				return
 			}
 

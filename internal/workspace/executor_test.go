@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sync"
 	"testing"
@@ -864,5 +865,25 @@ func TestExecutor_RaceDetector_MixedSuccessFailure(t *testing.T) {
 	// Should have some successes
 	if successCount == 0 {
 		t.Error("Expected at least one success")
+	}
+}
+
+// A module that fail-fast skips still needs a result that can be printed.
+func TestExecutor_Run_ParallelFailFastMarksSkippedModules(t *testing.T) {
+	modules := make([]*Module, 200)
+	for i := range modules {
+		modules[i] = &Module{Name: fmt.Sprintf("m%d", i), CurrentVersion: "1.2.0"}
+	}
+	op := &mockOperation{execFunc: func(context.Context, *Module) error { return errors.New("write failed") }}
+
+	results, err := NewExecutor(WithParallel(true), WithFailFast(true)).Run(context.Background(), modules, op)
+
+	if err == nil {
+		t.Fatal("Run: got no error")
+	}
+	for i, result := range results {
+		if result.Module != modules[i] || result.Success || result.Error == nil {
+			t.Fatalf("result %d: got %+v, want a failed result for %s", i, result, modules[i].Name)
+		}
 	}
 }
