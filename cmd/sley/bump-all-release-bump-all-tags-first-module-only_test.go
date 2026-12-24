@@ -626,3 +626,30 @@ func TestRegression_BumpAllRelease_ModuleWithError(t *testing.T) {
 		}
 	}
 }
+
+// --quiet and --format=json also apply to a bump of one module.
+func TestRegression_BumpAllRelease_QuietSingleModule(t *testing.T) {
+	for _, args := range [][]string{{"patch", "--quiet"}, {"patch", "--format=json"}, {"auto", "--quiet"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			initTagPrefixRepo(t, dir, map[string]string{
+				".sley.yaml": "plugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n",
+				".version":   "1.0.0\n",
+			})
+
+			out, err := runSley(t, dir, append([]string{"bump"}, args...)...)
+			if err != nil {
+				t.Fatalf("bump failed: %v, output: %s", err, out)
+			}
+			for _, line := range []string{"Committed release changes", "Created tag"} {
+				if strings.Contains(out, line) {
+					t.Errorf("got %q in %q", line, out)
+				}
+			}
+			if got, want := gitOutput(t, dir, "tag", "--list"), "v1.0.1"; got != want {
+				t.Errorf("tags: got %q, want %q", got, want)
+			}
+		})
+	}
+}

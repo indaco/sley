@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"errors"
+	"maps"
 	"os/exec"
 	"slices"
 	"strings"
@@ -272,5 +273,26 @@ func TestTagManagerPlugin_FileChecks(t *testing.T) {
 		if got := plugin.IgnoresFile(path); got != (path == "ignored") {
 			t.Errorf("IgnoresFile(%s): got %v", path, got)
 		}
+	}
+}
+
+// A run asks about the same files for each module.
+func TestTagManagerPlugin_HidesChanges_AsksGitOneTime(t *testing.T) {
+	calls := map[string]int{}
+	plugin := NewTagManagerWithOps(&Config{}, &MockGitTagOperations{}, &MockGitCommitOperations{
+		HidesChangesFn: func(_ context.Context, path string) bool {
+			calls[path]++
+			return path == "hidden"
+		},
+	})
+
+	for range 3 {
+		if !plugin.HidesChanges("hidden") || plugin.HidesChanges("shown") {
+			t.Fatal("got a wrong answer for a path")
+		}
+	}
+
+	if want := map[string]int{"hidden": 1, "shown": 1}; !maps.Equal(calls, want) {
+		t.Errorf("git calls: got %v, want %v", calls, want)
 	}
 }

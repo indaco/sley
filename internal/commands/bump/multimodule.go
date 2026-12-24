@@ -97,7 +97,7 @@ func runMultiModuleBump(
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks, quiet || format == "json")
+	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks, silentOutput(cmd))
 }
 
 // markRestored reports the module at path as not written.

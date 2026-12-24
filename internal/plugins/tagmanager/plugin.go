@@ -125,6 +125,8 @@ type TagManagerPlugin struct {
 	commitOps core.GitCommitOperations
 	// modulePath is the value of {module_path} in message templates.
 	modulePath string
+	// hidden keeps the answers of HidesChanges. sley does not change them.
+	hidden map[string]bool
 }
 
 // Ensure TagManagerPlugin implements TagManager.
@@ -304,7 +306,14 @@ func (p *TagManagerPlugin) TemplateData(version semver.SemVersion) TemplateData 
 
 // HidesChanges reports whether git ignores changes to path.
 func (p *TagManagerPlugin) HidesChanges(path string) bool {
-	return p.commitOps.HidesChanges(context.TODO(), path)
+	if answer, ok := p.hidden[path]; ok {
+		return answer
+	}
+	if p.hidden == nil {
+		p.hidden = make(map[string]bool)
+	}
+	p.hidden[path] = p.commitOps.HidesChanges(context.TODO(), path)
+	return p.hidden[path]
 }
 
 // IgnoresFile reports whether an ignore rule keeps path out of a commit.

@@ -19,6 +19,7 @@ import (
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/printer"
 	"github.com/indaco/sley/internal/semver"
+	"github.com/urfave/cli/v3"
 )
 
 // moduleInfoFromPath derives module info from a .version file path.
@@ -198,6 +199,11 @@ type release struct {
 	module   string // name in messages; empty for a single module
 }
 
+// silentOutput reports whether the commit and tag lines must not print.
+func silentOutput(cmd *cli.Command) bool {
+	return cmd.Bool("quiet") || cmd.String("format") == "json"
+}
+
 // releaseReport controls the output of a release run.
 type releaseReport struct {
 	failed []string // modules that had an error and have no release
@@ -206,15 +212,15 @@ type releaseReport struct {
 
 // createTagAfterBump creates a git tag for the version if tag manager is enabled.
 // bumpedPath selects the module. It is not staged: git can ignore the file.
-func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, cfg *config.Config) error {
-	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, cfg: cfg}}, releaseReport{})
+func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, cfg *config.Config, silent bool) error {
+	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, cfg: cfg}}, releaseReport{silent: silent})
 }
 
 // commitAndTagAfterBump commits bump-modified files and creates a git tag.
 // When auto-create is enabled, it stages and commits the bumpedPath and any other
 // modified files before creating the tag so the tag points to the correct release commit.
-func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, bumpedPath string, cfg *config.Config) error {
-	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, file: bumpedPath, cfg: cfg}}, releaseReport{})
+func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, bumpedPath string, cfg *config.Config, silent bool) error {
+	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, file: bumpedPath, cfg: cfg}}, releaseReport{silent: silent})
 }
 
 // commitAndTagReleases makes one commit for all releases, then creates their tags.
