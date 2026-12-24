@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
+	"sync"
 
 	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/semver"
@@ -226,6 +226,12 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 // OSGitCommitOperations implements core.GitCommitOperations using actual git commands.
 type OSGitCommitOperations struct {
 	execCommandContext func(ctx context.Context, name string, arg ...string) *exec.Cmd
+
+	root struct {
+		sync.Once
+		path string
+		err  error
+	}
 }
 
 // NewOSGitCommitOperations creates a new OSGitCommitOperations with the default exec.CommandContext.
@@ -257,72 +263,56 @@ func (g *OSGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, err
 	return false, fmt.Errorf("git diff failed: %w", err)
 }
 
+// HidesChanges reports whether an index bit makes git ignore changes to path or
+// to the target of it.
 func (g *OSGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
-	if g.hasHiddenBit(ctx, path) {
-		return true
-	}
-	// The bit can be on the target of a symbolic link.
-	target, err := filepath.EvalSymlinks(path)
-	return err == nil && target != path && g.hasHiddenBit(ctx, target)
+	// git fails outside of a repository. No index bit applies there.
+	files, _ := g.repoFiles(ctx, path)
+	return slices.ContainsFunc(files, func(f repoFile) bool { return f.hidden })
 }
 
-func (g *OSGitCommitOperations) hasHiddenBit(ctx context.Context, path string) bool {
-	out, err := g.execCommandContext(ctx, "git", "ls-files", "-v", "--", ":(literal)"+path).Output()
-	// git fails for a path outside the repository. No index bit applies there.
-	if err != nil || len(out) == 0 {
-		return false
-	}
-	// A lowercase tag is "assume unchanged". "S" is "skip worktree".
-	return out[0] == 'S' || unicode.IsLower(rune(out[0]))
-}
-
-// IgnoresFile reports whether an ignore rule keeps path out of a commit. A
-// tracked file is not ignored.
+// IgnoresFile reports whether an ignore rule keeps path or the target of it out
+// of a commit. A tracked file is not ignored.
 func (g *OSGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
-	ignored := func(p string) bool {
-		return g.execCommandContext(ctx, "git", "check-ignore", "-q", "--", p).Run() == nil
-	}
-	if ignored(path) {
-		return true
-	}
-	// git cannot look behind a linked directory.
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return false
-	}
-	resolved := filepath.Join(dir, filepath.Base(path))
-	return resolved != path && ignored(resolved)
+	files, _ := g.repoFiles(ctx, path)
+	return slices.ContainsFunc(files, func(f repoFile) bool {
+		return !f.tracked && g.execCommandContext(ctx, "git", "check-ignore", "-q", "--no-index", "--", f.arg).Run() == nil
+	})
 }
 
 // CheckCommittedVersion reports an error when HEAD does not have version in the
 // file at path. git commits a symbolic link and not its target, so the check
-// reads the target. It returns core.ErrNotInCommit when HEAD has no such file.
+// reads the target. It returns core.ErrNotInCommit only when the absence of the
+// file is sure.
 func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
-	rel, err := resolvedRelPath(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("failed to resolve %q: %w", path, err)
 	}
-	rel = filepath.ToSlash(rel)
-	out, err := g.committedContent(ctx, rel)
+	files, err := g.repoFiles(ctx, path)
 	if err != nil {
-		name, nameErr := g.committedName(ctx, rel)
-		if nameErr != nil {
-			return fmt.Errorf("%q: %w", rel, nameErr)
-		}
-		if out, err = g.committedContent(ctx, name); err != nil {
-			return fmt.Errorf("failed to read %q from the commit: %w", rel, err)
-		}
+		return fmt.Errorf("%q: %w", path, err)
+	}
+	file := files[len(files)-1]
+	if file.name == "" {
+		return fmt.Errorf("%q: %w", path, core.ErrNotInCommit)
+	}
+	out, err := g.committedContent(ctx, file.name)
+	switch {
+	case err != nil && !file.tracked:
+		return fmt.Errorf("%q: %w", file.name, core.ErrNotInCommit)
+	case err != nil:
+		return fmt.Errorf("failed to read %q from the commit: %w", file.name, err)
 	}
 	got := strings.TrimSpace(string(out))
 	if v, err := semver.ParseVersion(got); err != nil || v.String() != version {
-		return fmt.Errorf("the commit has version %q in %q, not %q", got, rel, version)
+		return fmt.Errorf("the commit has version %q in %q, not %q", got, file.name, version)
 	}
 	return nil
 }
 
 // committedContent returns the file at name in HEAD, as a checkout writes it.
 func (g *OSGitCommitOperations) committedContent(ctx context.Context, name string) ([]byte, error) {
-	cmd := g.execCommandContext(ctx, "git", "cat-file", "--filters", "HEAD:./"+name)
+	cmd := g.execCommandContext(ctx, "git", "cat-file", "--filters", "HEAD:"+name)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -330,56 +320,6 @@ func (g *OSGitCommitOperations) committedContent(ctx context.Context, name strin
 		return nil, fmt.Errorf("%s: %w", strings.TrimSpace(stderr.String()), err)
 	}
 	return out, nil
-}
-
-// committedName returns the name that HEAD has for the file at rel. On some
-// file systems the letter case of rel can differ from the name in git. It
-// returns core.ErrNotInCommit only when the absence of the file is sure.
-func (g *OSGitCommitOperations) committedName(ctx context.Context, rel string) (string, error) {
-	prefix, err := g.execCommandContext(ctx, "git", "rev-parse", "--show-prefix").Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to find the repository root: %w", err)
-	}
-	// git lists no file outside of the repository.
-	if !filepath.IsLocal(filepath.Join(strings.TrimSpace(string(prefix)), rel)) {
-		return "", core.ErrNotInCommit
-	}
-	out, err := g.execCommandContext(ctx, "git", "ls-files", "-z", "--", ":(icase,literal)"+rel).Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to list the tracked files: %w", err)
-	}
-	for name := range strings.SplitSeq(string(out), "\x00") {
-		if name == "" || (name != rel && !sameEntry(name, rel)) {
-			continue
-		}
-		if err := g.execCommandContext(ctx, "git", "cat-file", "-e", "HEAD:./"+name).Run(); err != nil {
-			return "", fmt.Errorf("failed to find %q in the commit: %w", name, err)
-		}
-		return name, nil
-	}
-	return "", core.ErrNotInCommit
-}
-
-// sameEntry reports whether two paths name the same directory entry.
-func sameEntry(a, b string) bool {
-	infoA, errA := os.Lstat(a)
-	infoB, errB := os.Lstat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
-}
-
-// resolvedRelPath returns the target of path, relative to the working directory.
-func resolvedRelPath(path string) (string, error) {
-	var resolved [2]string
-	for i, p := range []string{".", path} {
-		abs, err := filepath.Abs(p)
-		if err == nil {
-			resolved[i], err = filepath.EvalSymlinks(abs)
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	return filepath.Rel(resolved[0], resolved[1])
 }
 
 func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
@@ -399,6 +339,20 @@ func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string)
 		return fmt.Errorf("git add failed: %w", err)
 	}
 	return nil
+}
+
+// StageFile adds the file at path, and the target of it when path is a link.
+// One git add does both, so that a refused target keeps the link out.
+func (g *OSGitCommitOperations) StageFile(ctx context.Context, path string) error {
+	files, err := g.repoFiles(ctx, path)
+	if err != nil {
+		return err
+	}
+	pathspecs := make([]string, len(files))
+	for i, f := range files {
+		pathspecs[i] = f.pathspec()
+	}
+	return g.StageFiles(ctx, pathspecs...)
 }
 
 func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) error {
@@ -426,23 +380,42 @@ func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context, exclude ..
 	if err != nil || len(exclude) == 0 {
 		return files, err
 	}
-	// A collapsed directory can hide an excluded file. Git collapses none when
-	// the user hides untracked files, so the option cannot show them then.
-	if slices.ContainsFunc(files, func(file string) bool { return strings.HasSuffix(file, "/") }) {
-		if files, err = g.statusFiles(ctx, "--untracked-files=all"); err != nil {
+	// The status paths start at the repo root.
+	root, err := g.topLevel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var excluded []string
+	for _, path := range exclude {
+		refused, err := g.repoFiles(ctx, path)
+		if err != nil {
 			return nil, err
 		}
+		for _, f := range refused {
+			excluded = append(excluded, f.arg)
+		}
+	}
+	full := func(file string) string {
+		return filepath.Join(root, strings.TrimPrefix(file, statusPrefix))
 	}
 
-	// The status paths start at the repo root, and the excluded paths do not.
-	cdup, err := g.execCommandContext(ctx, "git", "rev-parse", "--show-cdup").Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find the repository root: %w", err)
+	// A collapsed directory can hide an excluded file. Only such a directory is
+	// expanded, because a list of all untracked files can be too long for git.
+	var listed []string
+	for _, file := range files {
+		if !strings.HasSuffix(file, "/") || !holdsEntry(full(file), excluded) {
+			listed = append(listed, file)
+			continue
+		}
+		inside, err := g.statusFiles(ctx, "--untracked-files=all", "--", file)
+		if err != nil {
+			return nil, err
+		}
+		listed = append(listed, inside...)
 	}
-	root := strings.TrimSpace(string(cdup))
-	return slices.DeleteFunc(files, func(file string) bool {
-		full := filepath.Join(root, strings.TrimPrefix(file, statusPrefix))
-		return slices.ContainsFunc(exclude, func(path string) bool { return sameEntry(full, path) })
+
+	return slices.DeleteFunc(listed, func(file string) bool {
+		return slices.ContainsFunc(excluded, func(path string) bool { return sameEntry(full(file), path) })
 	}), nil
 }
 

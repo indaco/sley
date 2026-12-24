@@ -24,6 +24,11 @@ type MockGitCommitOperations struct {
 // Verify MockGitCommitOperations implements core.GitCommitOperations.
 var _ core.GitCommitOperations = (*MockGitCommitOperations)(nil)
 
+// StageFile implements core.GitCommitOperations.
+func (m *MockGitCommitOperations) StageFile(ctx context.Context, path string) error {
+	return m.StageFiles(ctx, path)
+}
+
 // StageFiles implements core.GitCommitOperations.
 func (m *MockGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
 	if m.StageFilesFn != nil {

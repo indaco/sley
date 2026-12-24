@@ -66,14 +66,6 @@ func TestOSGitCommitOperations_CommittedContent(t *testing.T) {
 		{name: "filter error", path: "broken", wantErr: `failed to read "broken" from the commit`},
 		{name: "not in the commit", path: "untracked", wantErr: `"untracked"`, absent: true},
 	}
-	// Only some file systems ignore the letter case.
-	if _, err := os.Stat("DIR/.version"); err == nil {
-		tests = append(tests, struct {
-			name, path, wantErr string
-			absent              bool
-		}{name: "other letter case", path: "DIR/.version"})
-	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := NewOSGitCommitOperations().CheckCommittedVersion(t.Context(), tt.path, "1.0.1")
@@ -88,7 +80,7 @@ func TestOSGitCommitOperations_CommittedContent(t *testing.T) {
 }
 
 // Only a file that is proven absent can leave a shared tag to other modules.
-func TestOSGitCommitOperations_CommittedName_NoName(t *testing.T) {
+func TestOSGitCommitOperations_CheckCommittedVersion_Absence(t *testing.T) {
 	tests := []struct {
 		name   string
 		fail   string // the git command that fails
@@ -98,29 +90,39 @@ func TestOSGitCommitOperations_CommittedName_NoName(t *testing.T) {
 	}{
 		{name: "no file", file: "file", absent: true},
 		// On a case-sensitive file system this is not the same file.
-		{name: "other file", file: "file", listed: "other", absent: true},
-		{name: "outside the repository", file: "../file", fail: "ls-files", absent: true}, // git cannot list it
-		{name: "in the index only", file: "file", listed: "file"},
+		{name: "other file", file: "file", listed: "H other", absent: true},
+		{name: "outside the repository", file: "../outside", absent: true},
+		{name: "in the index only", file: "file", listed: "H file"},
 		{name: "no repository", file: "file", fail: "rev-parse"},
 		{name: "list error", file: "file", fail: "ls-files"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "repo")
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			t.Chdir(root)
+			if err := os.WriteFile(tt.file, []byte("1.0.1\n"), 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
 			ops := createTestGitCommitOps(func(_ context.Context, _ string, args ...string) *exec.Cmd {
 				switch {
 				case args[0] == tt.fail || args[0] == "cat-file":
 					return exec.Command("false")
+				case args[0] == "rev-parse":
+					return exec.Command("printf", `%s\n`, root)
 				case args[0] == "ls-files" && tt.listed != "":
 					return exec.Command("printf", `%s\0`, tt.listed)
 				}
 				return exec.Command("true")
 			})
 
-			name, err := ops.committedName(t.Context(), tt.file)
-
-			if err == nil || name != "" {
-				t.Fatalf("got %q and error %v, want an error", name, err)
+			err := ops.CheckCommittedVersion(t.Context(), tt.file, "1.0.1")
+			if err == nil {
+				t.Fatal("got no error")
 			}
 			if got := errors.Is(err, core.ErrNotInCommit); got != tt.absent {
 				t.Errorf("not in the commit: got %v, want %v, error %v", got, tt.absent, err)
@@ -148,7 +150,7 @@ func TestOSGitCommitOperations_GetModifiedFiles_Exclude(t *testing.T) {
 		want      []string
 	}{
 		{name: "file in a new directory", untracked: "normal", exclude: []string{"a/.version", "new/.version", "missing"}, want: []string{"app/b/.version", "app/new/other"}},
-		{name: "no file in a new directory", untracked: "normal", exclude: []string{"a/.version"}, want: []string{"app/b/.version", "app/new/.version", "app/new/other"}},
+		{name: "no file in a new directory", untracked: "normal", exclude: []string{"a/.version"}, want: []string{"app/b/.version", "app/new/"}},
 		// The user hides untracked files, so the commit must not get them.
 		{name: "untracked files hidden", untracked: "no", exclude: []string{"a/.version"}, want: []string{"app/b/.version"}},
 	}
@@ -175,9 +177,19 @@ func TestOSGitCommitOperations_GetModifiedFiles_Exclude(t *testing.T) {
 }
 
 func TestOSGitCommitOperations_GetModifiedFiles_SecondStatusError(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.Mkdir("new", 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
 	ops := createTestGitCommitOps(func(_ context.Context, _ string, args ...string) *exec.Cmd {
-		if slices.Contains(args, "--untracked-files=all") {
+		switch {
+		case slices.Contains(args, "--untracked-files=all"):
 			return exec.Command("false")
+		case args[0] == "rev-parse":
+			return exec.Command("printf", `%s\n`, root)
+		case args[0] == "ls-files":
+			return exec.Command("true")
 		}
 		return exec.Command("printf", `%s\0`, "?? new/")
 	})
@@ -219,11 +231,205 @@ func TestOSGitCommitOperations_IgnoresFile_LinkedDirectory(t *testing.T) {
 	for path, want := range map[string]bool{
 		"link/.version": true,
 		"link/kept":     false,
-		"file-link":     false, // git commits the link itself
+		"file-link":     true, // the commit needs the target too
 		"missing/file":  false,
 	} {
 		if got := NewOSGitCommitOperations().IgnoresFile(t.Context(), path); got != want {
 			t.Errorf("IgnoresFile(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
+// git compares the letter case of a path. A hard link gives a second name to the
+// file on a file system that compares it too.
+func TestOSGitCommitOperations_OtherLetterCase(t *testing.T) {
+	run, write := gitRepo(t)
+	write("api/.version", "1.0.1\n")
+	run("add", "-A")
+	run("commit", "-qm", "init", "--no-verify")
+	if _, err := os.Lstat("API/.version"); err != nil {
+		if err := os.Mkdir("API", 0o755); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+		if err := os.Link("api/.version", "API/.version"); err != nil {
+			t.Fatalf("Link: %v", err)
+		}
+	}
+	write(".gitignore", "API/\napi/\n")
+	ops := NewOSGitCommitOperations()
+
+	if err := ops.CheckCommittedVersion(t.Context(), "API/.version", "1.0.1"); err != nil {
+		t.Errorf("committed version: %v", err)
+	}
+	if ops.IgnoresFile(t.Context(), "API/.version") {
+		t.Error("got ignored, want a tracked file")
+	}
+	if ops.HidesChanges(t.Context(), "API/.version") {
+		t.Error("got hidden before the index bit")
+	}
+	run("update-index", "--skip-worktree", "api/.version")
+	if !ops.HidesChanges(t.Context(), "API/.version") {
+		t.Error("got not hidden, want the index bit")
+	}
+}
+
+func TestOSGitCommitOperations_StageFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		refused bool // git add refuses the target of the link
+		staged  string
+		wantErr bool
+	}{
+		// "[x]" as a pattern also matches "x".
+		{name: "name with pattern characters", path: "[x]/v", staged: "[x]/v"},
+		{name: "link and target", path: "link", staged: "link\ntarget"},
+		{name: "refused target", path: "link", refused: true, wantErr: true},
+		{name: "outside the repository", path: "../outside", wantErr: true},
+		{name: "no file", path: "missing", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run, write := gitRepo(t)
+			write("[x]/v", "1.0.0\n")
+			write("x/v", "1.0.0\n")
+			write("target", "1.0.0\n")
+			write("old", "1.0.0\n")
+			if err := os.Symlink("old", "link"); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			run("add", "-A")
+			run("commit", "-qm", "init", "--no-verify")
+			write("[x]/v", "1.0.1\n")
+			write("x/v", "1.0.1\n")
+			write("target", "1.0.1\n")
+			if err := os.Remove("link"); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if err := os.Symlink("target", "link"); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			if tt.refused {
+				write(".git/info/attributes", "target text eol=crlf\n")
+				run("config", "core.safecrlf", "true")
+			}
+
+			err := NewOSGitCommitOperations().StageFile(t.Context(), tt.path)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("error: got %v, want error %v", err, tt.wantErr)
+			}
+			out, err := exec.Command("git", "diff", "--cached", "--name-only").Output()
+			if err != nil {
+				t.Fatalf("git diff: %v", err)
+			}
+			if got := strings.TrimSpace(string(out)); got != tt.staged {
+				t.Errorf("staged: got %q, want %q", got, tt.staged)
+			}
+		})
+	}
+}
+
+func TestOSGitCommitOperations_StageFile_RootError(t *testing.T) {
+	ops := createTestGitCommitOps(func(context.Context, string, ...string) *exec.Cmd {
+		return exec.Command("false")
+	})
+
+	err := ops.StageFile(t.Context(), "file")
+	if err == nil || !strings.Contains(err.Error(), "failed to find the repository root") {
+		t.Errorf("got %v, want the root error", err)
+	}
+}
+
+// git takes a long list of paths only up to a limit of the system. Only the new
+// directory with the refused file is expanded.
+func TestOSGitCommitOperations_GetModifiedFiles_ExpandsOnlyOneDirectory(t *testing.T) {
+	run, write := gitRepo(t)
+	write("kept", "")
+	run("add", "-A")
+	run("commit", "-qm", "init", "--no-verify")
+	run("config", "status.showUntrackedFiles", "normal")
+	for _, name := range []string{"refused/deep/.version", "refused/other", "large/a", "large/b"} {
+		write(name, "1.0.0\n")
+	}
+
+	got, err := NewOSGitCommitOperations().GetModifiedFiles(t.Context(), "refused/deep/.version")
+
+	if err != nil {
+		t.Fatalf("GetModifiedFiles() error = %v", err)
+	}
+	slices.Sort(got)
+	if want := []string{statusPrefix + "large/", statusPrefix + "refused/other"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A list that can have an excluded file is not safe to stage.
+func TestOSGitCommitOperations_GetModifiedFiles_ExcludeListError(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	ops := createTestGitCommitOps(func(_ context.Context, _ string, args ...string) *exec.Cmd {
+		switch args[0] {
+		case "rev-parse":
+			return exec.Command("printf", `%s\n`, root)
+		case "ls-files":
+			return exec.Command("false")
+		}
+		return exec.Command("printf", `%s\0`, " M .version")
+	})
+
+	files, err := ops.GetModifiedFiles(t.Context(), "other")
+
+	if err == nil || !strings.Contains(err.Error(), "failed to list the tracked files") || files != nil {
+		t.Errorf("got %q and error %v, want the list error", files, err)
+	}
+}
+
+func TestNameInRepo(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	for name, tt := range map[string]struct{ root, path, want string }{
+		"file in the root":    {root: root, path: filepath.Join(root, "v"), want: "v"},
+		"file in a folder":    {root: root, path: filepath.Join(root, "a", "v"), want: "a/v"},
+		"outside of it":       {root: root, path: filepath.Join(outside, "v")},
+		"root does not exist": {root: filepath.Join(root, "gone"), path: filepath.Join(root, "v")},
+	} {
+		if got := nameInRepo(tt.root, tt.path); got != tt.want {
+			t.Errorf("%s: got %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// The working directory can go away while sley runs.
+func TestPathEntries_NoWorkingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	t.Chdir(dir)
+	if err := os.Remove(dir); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	t.Setenv("PWD", "")
+	if _, err := filepath.Abs("v"); err == nil {
+		t.Skip("the system still gives the name of a removed directory")
+	}
+
+	if got := pathEntries("v"); !slices.Equal(got, []string{"v"}) {
+		t.Errorf("got %q, want the path as given", got)
+	}
+}
+
+// check-ignore reads a path as a pattern against the index. "[x]" also matches
+// a tracked file in "x".
+func TestOSGitCommitOperations_IgnoresFile_PatternCharacters(t *testing.T) {
+	run, write := gitRepo(t)
+	write(".gitignore", ".version\n")
+	write("x/.version", "1.0.0\n")
+	run("add", "-f", ".gitignore", "x/.version")
+	write("[x]/.version", "1.0.0\n")
+
+	if !NewOSGitCommitOperations().IgnoresFile(t.Context(), "[x]/.version") {
+		t.Error("got not ignored, want ignored")
 	}
 }

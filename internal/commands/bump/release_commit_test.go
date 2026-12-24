@@ -119,7 +119,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			name: "module with an error", releases: two, failed: []string{"docs", "cli"},
 			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
 			wantTags:    []string{"api/v1.0.0", "web/v2.0.0"},
-			wantOutput:  "no tag of their own: docs, cli",
+			wantOutput:  `no tag of their own: "docs", "cli"`,
 		},
 		{
 			name: "module with an error and no commit", releases: two, failed: []string{"docs"}, nothing: true,
@@ -131,7 +131,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
 			wantErr:     `no tag for "web/.version": git ignores changes`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{name: "git ignores changes to all files", releases: two[1:], hidden: "web/.version", wantErr: `no tag for "web/.version"`},
 		{
@@ -139,15 +139,15 @@ func TestCommitAndTagReleases(t *testing.T) {
 			name: "hidden file with a shared tag", prefix: "v", hidden: "web/.version", stale: "web/.version",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     `no tag "v1.0.0": the commit has an old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantErr:     `no tag "v1.0.0": the check of module "web/.version" failed`,
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "ignored file", releases: two, ignored: "web/.version",
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
 			wantErr:     `no tag for "web/.version": git ignores this file`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "ignored file with a shared tag", prefix: "v", ignored: "web/.version", absent: "web/.version",
@@ -155,7 +155,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): v1.0.0"},
 			wantTags:    []string{"v1.0.0"},
 			wantErr:     `no tag for "web/.version"`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{name: "pre-release", releases: []release{pre}, hidden: "api/.version", wantOutput: noPrereleaseLine},
 		{name: "silent pre-release", releases: []release{pre}, silent: true},
@@ -165,7 +165,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
 			wantErr:     `no tag for "web/.version": is in submodule`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{name: "git add refuses all files", releases: two[1:], stageFails: "web/.version", wantErr: `no tag for "web/.version"`},
 		{name: "unmerged path before the first add", releases: two, unmergedErr: "unmerged path x", wantErr: "unmerged path x"},
@@ -174,28 +174,28 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
 			wantErr:     `no tag for "web/.version": old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "stale first module of a shared tag", prefix: "v", stale: "web/.version",
 			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     `no tag "v1.0.0": the commit has an old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantErr:     `no tag "v1.0.0": the check of module "web/.version" failed`,
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "stale second module of a shared tag", prefix: "v", stale: "web/.version",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     `no tag "v1.0.0": the commit has an old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantErr:     `no tag "v1.0.0": the check of module "web/.version" failed`,
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "git add refuses one module of a shared tag", prefix: "v", stageFails: "web/.version", stale: "web/.version",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     `no tag "v1.0.0": the commit has an old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantErr:     `no tag "v1.0.0": the check of module "web/.version" failed`,
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "refused file that is not in the commit keeps a shared tag", prefix: "v", stageFails: "web/.version", absent: "web/.version",
@@ -203,21 +203,38 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): v1.0.0"},
 			wantTags:    []string{"v1.0.0"},
 			wantErr:     `no tag for "web/.version": is in submodule`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
+		},
+		{
+			name: "pre-release whose refused file is not in the commit", releases: []release{pre, two[1]},
+			stageFails: "api/.version", absent: "api/.version",
+			wantCommits: []string{"chore(release): web/v2.0.0"}, wantTags: []string{"web/v2.0.0"},
+			wantOutput: `"api/.version" is not in the release commit: is in submodule`,
+		},
+		{
+			name: "pre-release whose refused file has an old version", releases: []release{pre, two[1]},
+			stageFails: "api/.version", stale: "api/.version", wantOutput: `no tag of their own: "api/.version"`,
+			wantCommits: []string{"chore(release): web/v2.0.0"}, wantTags: []string{"web/v2.0.0"},
+			wantErr: `cannot commit "api/.version": is in submodule`,
+		},
+		{
+			name: "commit fails with a refused pre-release file", releases: []release{pre, two[1]},
+			stageFails: "api/.version", commitErr: errors.New("hook rejected"),
+			wantErr: `cannot commit "api/.version": is in submodule`,
 		},
 		{
 			name: "module with an error and an old version blocks a shared tag", prefix: "v", stale: "web/.version",
 			releases: []release{moduleRelease("api", 1)}, checkOnly: []release{moduleRelease("web", 1)}, failed: []string{"web"},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     `no tag "v1.0.0": the commit has an old version`,
-			wantOutput:  "no tag of their own: web",
+			wantErr:     `no tag "v1.0.0": the check of module "web/.version" failed`,
+			wantOutput:  `no tag of their own: "web"`,
 		},
 		{
 			name: "module with an error and the new version keeps a shared tag", prefix: "v",
 			releases: []release{moduleRelease("api", 1)}, checkOnly: []release{moduleRelease("web", 1)}, failed: []string{"web"},
 			wantCommits: []string{"chore(release): v1.0.0"},
 			wantTags:    []string{"v1.0.0"},
-			wantOutput:  "no tag of their own: web",
+			wantOutput:  `no tag of their own: "web"`,
 		},
 		{
 			name: "nothing committed and no module passes the check", releases: two[1:], stale: "web/.version", nothing: true, noneReady: true,
@@ -227,7 +244,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			name: "no module passes the check", releases: two[1:], stale: "web/.version", noneReady: true,
 			wantCommits: []string{"chore(release): web/v2.0.0"},
 			wantErr:     `no tag for "web/.version": old version`,
-			wantOutput:  "no tag of their own: web/.version",
+			wantOutput:  `no tag of their own: "web/.version"`,
 		},
 		{
 			name: "unmerged path keeps the earlier errors", releases: two, hidden: "api/.version", unmergedErr: "unmerged path x",
@@ -285,14 +302,12 @@ func TestCommitAndTagReleases(t *testing.T) {
 				t.Fatalf("CaptureStdout: %v", captureErr)
 			}
 
-			if (err != nil) != (tt.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
-				t.Errorf("error: got %v, want %q", err, tt.wantErr)
-			}
+			assertReleaseError(t, err, tt.wantErr)
 			if !slices.Equal(rec.commits, tt.wantCommits) {
 				t.Errorf("commits: got %v, want %v", rec.commits, tt.wantCommits)
 			}
 			assertNoAddBeforeUnmerged(t, tt.unmergedErr, added)
-			assertExcluded(t, commitOps.Excluded, tt.stageFails, tt.wantCommits != nil)
+			assertExcluded(t, commitOps.Excluded, tt.stageFails, tt.wantCommits != nil || tt.commitErr != nil)
 			if !slices.Equal(rec.tags, tt.wantTags) {
 				t.Errorf("tags: got %v, want %v", rec.tags, tt.wantTags)
 			}
@@ -304,6 +319,14 @@ func TestCommitAndTagReleases(t *testing.T) {
 				t.Errorf("prefix: got %q, want %q", got, prefix)
 			}
 		})
+	}
+}
+
+// assertReleaseError checks the error of the run. An empty want is no error.
+func assertReleaseError(t *testing.T, err error, want string) {
+	t.Helper()
+	if (err != nil) != (want != "") || (err != nil && !strings.Contains(err.Error(), want)) {
+		t.Errorf("error: got %v, want %q", err, want)
 	}
 }
 
@@ -580,24 +603,31 @@ func TestSyncedFiles(t *testing.T) {
 	}
 }
 
-// In silent mode the warning goes to stderr, so it is not lost.
-func TestPrintCommitResult_SilentWarning(t *testing.T) {
-	stderr := os.Stderr
+// captureStderr returns what fn writes to stderr.
+func captureStderr(t *testing.T, fn func()) (string, error) {
+	t.Helper()
 	read, write, err := os.Pipe()
 	if err != nil {
-		t.Fatalf("Pipe: %v", err)
+		return "", err
 	}
+	stderr := os.Stderr
 	os.Stderr = write
-	printCommitResult(true, nil, []string{"web"}, true)
+	fn()
 	os.Stderr = stderr
 	if err := write.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
+		return "", err
 	}
 	got, err := io.ReadAll(read)
+	return string(got), err
+}
+
+// A warning must show when the normal output is off.
+func TestPrintCommitResult_SilentWarning(t *testing.T) {
+	got, err := captureStderr(t, func() { printCommitResult(true, nil, []string{"web"}, true) })
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("captureStderr: %v", err)
 	}
-	if want := "no tag of their own: web"; !strings.Contains(string(got), want) {
+	if want := `no tag of their own: "web"`; !strings.Contains(got, want) {
 		t.Errorf("stderr: got %q, want %q", got, want)
 	}
 }
@@ -630,44 +660,6 @@ func TestValidateTagAvailable_PreWriteChecks(t *testing.T) {
 
 			if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("got %v, want %q", err, tt.want)
-			}
-		})
-	}
-}
-
-func TestIgnoresTarget(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for _, name := range []string{"plain", "real"} {
-		if err := os.WriteFile(name, nil, 0o600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-	}
-	if err := os.Symlink("real", "link"); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	target, err := filepath.EvalSymlinks("link")
-	if err != nil {
-		t.Fatalf("EvalSymlinks: %v", err)
-	}
-
-	tests := []struct {
-		name, path, ignored string
-		want                bool
-	}{
-		{name: "ignored path", path: "plain", ignored: "plain", want: true},
-		{name: "link to an ignored file", path: "link", ignored: target, want: true},
-		{name: "link to a tracked file", path: "link", ignored: "plain"},
-		{name: "not a link", path: "plain", ignored: "real"},
-		{name: "no file", path: "missing", ignored: "real"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{}, &releaseRecorder{}, nil, "", true)
-			commitOps.IgnoresFileFn = func(_ context.Context, path string) bool { return path == tt.ignored }
-
-			if got := ignoresTarget(plugin, tt.path); got != tt.want {
-				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -725,10 +717,54 @@ func TestStageUntagged(t *testing.T) {
 		t.Errorf("excluded: got %v, want %v", sel.exclude, want)
 	}
 	// A module with an error is in the list of the caller.
-	if want := []string{"refused-pre"}; !slices.Equal(sel.dropped, want) {
+	if len(sel.unstaged) != 1 || sel.unstaged[0].cannotCommit().Error() != `cannot commit "refused-pre": is in submodule` {
+		t.Errorf("unstaged: got %v", sel.unstaged)
+	}
+}
+
+func TestCheckUnstaged(t *testing.T) {
+	_, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{}, &releaseRecorder{}, nil, "", true)
+	commitOps.CheckCommittedVersionFn = fakeCommitCheck("old", "absent")
+	sel := releaseSelection{}
+	for _, name := range []string{"absent", "old", "new"} {
+		sel.unstaged = append(sel.unstaged, unstagedRelease{release: release{path: name, file: name, module: name}, err: errors.New("refused")})
+	}
+
+	var errs []error
+	got, err := captureStderr(t, func() { errs = checkUnstaged(plugin, &sel, true) })
+	if err != nil {
+		t.Fatalf("captureStderr: %v", err)
+	}
+
+	if want := "\"absent\" is not in the release commit: refused\n"; got != want {
+		t.Errorf("stderr: got %q, want %q", got, want)
+	}
+	if err := errors.Join(errs...); err == nil || err.Error() != `cannot commit "old": refused` {
+		t.Errorf("error: got %v", err)
+	}
+	if want := []string{"old"}; !slices.Equal(sel.dropped, want) {
 		t.Errorf("modules: got %v, want %v", sel.dropped, want)
 	}
-	if err := errors.Join(sel.errs...); err == nil || err.Error() != `cannot commit "refused-pre": is in submodule` {
-		t.Errorf("error: got %v", err)
+}
+
+// A tag error names the module and the cause of the first failed check.
+func TestCommitAndTagReleases_BlockedTagCause(t *testing.T) {
+	registry, _, commitOps := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
+	commitOps.CheckCommittedVersionFn = func(_ context.Context, path, _ string) error {
+		if path == "api/.version" {
+			return nil
+		}
+		return errors.New("git failed for " + path)
+	}
+
+	err := commitAndTagReleases(registry, []release{
+		{version: semver.SemVersion{Major: 1}, path: "api/.version", file: "api/.version"},
+		{version: semver.SemVersion{Major: 1}, path: "web/.version", file: "web/.version"},
+		{version: semver.SemVersion{Major: 1}, path: "cli/.version", file: "cli/.version"},
+	}, releaseReport{silent: true})
+
+	want := `no tag "v1.0.0": the check of module "web/.version" failed: git failed for web/.version`
+	if err == nil || strings.Count(err.Error(), want) != 1 {
+		t.Errorf("got %v, want one %q", err, want)
 	}
 }

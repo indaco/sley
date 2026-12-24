@@ -140,27 +140,51 @@ func TestTagManagerPlugin_CheckUnmerged(t *testing.T) {
 	}
 }
 
+// fakeRepo answers for a repository in a temporary directory that has one file.
+func fakeRepo(t *testing.T, scripts map[string]string, calls *[][]string) (*OSGitCommitOperations, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.MkdirAll("a[1]", 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile("a[1]/.version", []byte("1.0.0\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		*calls = append(*calls, args)
+		if script, ok := scripts[args[0]]; ok {
+			return exec.CommandContext(ctx, "sh", "-c", script)
+		}
+		if args[0] == "rev-parse" {
+			return exec.CommandContext(ctx, "printf", `%s\n`, root)
+		}
+		return exec.CommandContext(ctx, "true")
+	}), filepath.Join(root, "a[1]", ".version")
+}
+
 func TestOSGitCommitOperations_IgnoresFile(t *testing.T) {
 	for name, tt := range map[string]struct {
-		script string
-		want   bool
+		scripts map[string]string
+		want    bool
 	}{
-		"ignored":     {script: "exit 0", want: true},
-		"not ignored": {script: "exit 1"},
-		"git error":   {script: "exit 128"},
+		"ignored":       {scripts: map[string]string{"check-ignore": "exit 0"}, want: true},
+		"not ignored":   {scripts: map[string]string{"check-ignore": "exit 1"}},
+		"git error":     {scripts: map[string]string{"check-ignore": "exit 128"}},
+		"tracked":       {scripts: map[string]string{"ls-files": "printf 'H a[1]/.version\\0'", "check-ignore": "exit 0"}},
+		"no repository": {scripts: map[string]string{"rev-parse": "exit 128", "check-ignore": "exit 0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var gotArgs []string
-			ops := createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
-				gotArgs = args
-				return exec.CommandContext(ctx, "sh", "-c", tt.script)
-			})
+			var calls [][]string
+			ops, path := fakeRepo(t, tt.scripts, &calls)
 
-			if got := ops.IgnoresFile(t.Context(), "web/.version"); got != tt.want {
+			if got := ops.IgnoresFile(t.Context(), "a[1]/.version"); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
-			if want := []string{"check-ignore", "-q", "--", "web/.version"}; !slices.Equal(gotArgs, want) {
-				t.Errorf("args: got %v, want %v", gotArgs, want)
+			if last := calls[len(calls)-1]; last[0] == "check-ignore" {
+				if want := []string{"check-ignore", "-q", "--no-index", "--", path}; !slices.Equal(last, want) {
+					t.Errorf("args: got %v, want %v", last, want)
+				}
 			}
 		})
 	}
@@ -233,26 +257,24 @@ func TestOSGitCommitOperations_HidesChanges(t *testing.T) {
 		script string
 		want   bool
 	}{
-		{name: "normal entry", script: "echo 'H .version'"},
-		{name: "assume unchanged", script: "echo 'h .version'", want: true},
-		{name: "skip worktree", script: "echo 'S .version'", want: true},
+		{name: "normal entry", script: "printf 'H a[1]/.version\\0'"},
+		{name: "assume unchanged", script: "printf 'h a[1]/.version\\0'", want: true},
+		{name: "skip worktree", script: "printf 'S a[1]/.version\\0'", want: true},
 		{name: "untracked", script: "true"},
-		{name: "git error", script: "echo 'h .version'; exit 128"},
+		{name: "git error", script: "printf 'h a[1]/.version\\0'; exit 128"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotArgs []string
-			ops := createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
-				gotArgs = args
-				return exec.CommandContext(ctx, "sh", "-c", tt.script)
-			})
+			var calls [][]string
+			ops, _ := fakeRepo(t, map[string]string{"ls-files": tt.script}, &calls)
 
 			if got := ops.HidesChanges(t.Context(), "a[1]/.version"); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
-			if want := []string{"ls-files", "-v", "--", ":(literal)a[1]/.version"}; !slices.Equal(gotArgs, want) {
-				t.Errorf("args: got %v, want %v", gotArgs, want)
+			want := []string{"ls-files", "-v", "-z", "--full-name", "--", ":(top,literal)a[1]/.version"}
+			if len(calls) < 2 || !slices.Equal(calls[1], want) {
+				t.Errorf("args: got %v, want %v", calls, want)
 			}
 		})
 	}

@@ -503,6 +503,10 @@ func NewMockGitCommitOperations() *MockGitCommitOperations {
 	}
 }
 
+func (m *MockGitCommitOperations) StageFile(ctx context.Context, path string) error {
+	return m.StageFiles(ctx, path)
+}
+
 func (m *MockGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

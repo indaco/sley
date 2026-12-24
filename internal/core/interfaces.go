@@ -141,9 +141,14 @@ var ErrNotInCommit = errors.New("the commit does not have the file")
 type GitCommitOperations interface {
 	// StageFiles stages the specified files for commit (git add).
 	StageFiles(ctx context.Context, files ...string) error
+
+	// StageFile stages one release file, and the target of it when the file is
+	// a symbolic link.
+	StageFile(ctx context.Context, path string) error
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error
 	// GetModifiedFiles returns the pathspecs of the uncommitted changes, for git add.
+	// The result does not have the files in exclude.
 	GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error)
 	// HasStagedChanges reports whether the index differs from HEAD.
 	HasStagedChanges(ctx context.Context) (bool, error)
@@ -154,7 +159,8 @@ type GitCommitOperations interface {
 	IgnoresFile(ctx context.Context, path string) bool
 
 	// CheckCommittedVersion reports an error when HEAD does not have version in
-	// the file at path or, for a symbolic link, in its target.
+	// the file at path or, for a symbolic link, in its target. The error is
+	// ErrNotInCommit when HEAD has no such file.
 	CheckCommittedVersion(ctx context.Context, path, version string) error
 }
 

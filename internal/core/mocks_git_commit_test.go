@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -63,5 +64,13 @@ func TestMockGitCommitOperations_GetModifiedFiles(t *testing.T) {
 	mock := &MockGitCommitOperations{ModifiedFiles: []string{".version"}}
 	if got, err := mock.GetModifiedFiles(t.Context()); err != nil || len(got) != 1 {
 		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func TestMockGitCommitOperations_StageFile(t *testing.T) {
+	m := &MockGitCommitOperations{StageFilesErr: errors.New("refused")}
+
+	if err := m.StageFile(context.Background(), "v"); !errors.Is(err, m.StageFilesErr) {
+		t.Errorf("got %v, want the stage error", err)
 	}
 }

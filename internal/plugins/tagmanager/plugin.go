@@ -46,11 +46,11 @@ type TagManager interface {
 	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
 	IgnoresFile(path string) bool
 
-	// StageFile adds one file to the next release commit.
+	// StageFile adds one release file, and its link target, to the next commit.
 	StageFile(path string) error
 
 	// CheckCommittedVersion reports an error when HEAD does not have version in
-	// the file at path.
+	// the file at path. The error is core.ErrNotInCommit when HEAD has no file.
 	CheckCommittedVersion(path string, version semver.SemVersion) error
 
 	// CheckUnmerged returns an error when the index has an unmerged path.
@@ -60,7 +60,7 @@ type TagManager interface {
 	ShouldCreateTag(version semver.SemVersion) bool
 
 	// CommitChanges stages modified files and makes one commit for all releases.
-	// It reports false when there is nothing to commit.
+	// The files in exclude stay out of it. It reports false when there is nothing to commit.
 	CommitChanges(releases []TemplateData, exclude []string) (bool, error)
 }
 
@@ -323,9 +323,9 @@ func (p *TagManagerPlugin) HidesChanges(path string) bool {
 	return p.hidden[path]
 }
 
-// StageFile adds one file to the next release commit.
+// StageFile adds one release file, and its link target, to the next commit.
 func (p *TagManagerPlugin) StageFile(path string) error {
-	return p.commitOps.StageFiles(context.TODO(), path)
+	return p.commitOps.StageFile(context.TODO(), path)
 }
 
 // CheckCommittedVersion reports an error when HEAD does not have version in the
@@ -346,7 +346,7 @@ func (p *TagManagerPlugin) CheckUnmerged() error {
 }
 
 // CommitChanges stages modified files and makes one commit for all releases.
-// It detects modified files via git status plus any explicitly provided extraFiles,
+// It takes the modified files from git status, without the files in exclude,
 // then commits with a message formatted from the CommitMessageTemplate.
 func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, exclude []string) (bool, error) {
 	ctx := context.TODO()

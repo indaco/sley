@@ -416,7 +416,7 @@ func TestRegression_BumpAllRelease_IgnoredVersionFile(t *testing.T) {
 				t.Errorf("error: got %v, output: %s", err, out)
 			}
 			if tt.wantErr {
-				for _, want := range []string{"git ignores this file", "no tag of their own: web"} {
+				for _, want := range []string{"git ignores this file", "no tag of their own: \"web\""} {
 					if !strings.Contains(fmt.Sprint(out, err), want) {
 						t.Errorf("got output %q, want %q", out, want)
 					}
@@ -621,7 +621,7 @@ func TestRegression_BumpAllRelease_ModuleWithError(t *testing.T) {
 			t.Errorf("got %q in %q", line, stdout.String())
 		}
 	}
-	if want := "no tag of their own: web. The release commit can include their files"; !strings.Contains(out, want) {
+	if want := "no tag of their own: \"web\". The release commit can include their files"; !strings.Contains(out, want) {
 		t.Errorf("got output %q, want %q", out, want)
 	}
 	for _, check := range []struct{ what, got, want string }{
@@ -738,7 +738,8 @@ func TestRegression_BumpAllRelease_SymlinkVersionFile(t *testing.T) {
 		tags    string
 	}{
 		{name: "ignored target", bump: "patch", ignored: true},
-		{name: "ignored target with bump auto", bump: "auto", ignored: true},
+		// "bump auto" has the same exception as for a version file that git ignores.
+		{name: "ignored target with bump auto", bump: "auto", ignored: true, tags: "v1.0.1"},
 		{name: "tracked target", bump: "patch", tags: "v1.0.1"},
 	}
 
@@ -762,7 +763,7 @@ func TestRegression_BumpAllRelease_SymlinkVersionFile(t *testing.T) {
 			gitOutput(t, dir, "commit", "-qm", "link")
 
 			out, err := runSley(t, dir, "bump", tt.bump)
-			if (err != nil) != tt.ignored {
+			if (err != nil) != (tt.tags == "") {
 				t.Errorf("error: got %v, output: %s", err, out)
 			}
 			if got := gitOutput(t, dir, "tag", "--list"); got != tt.tags {
@@ -847,7 +848,7 @@ func TestRegression_BumpAllRelease_LinkToIgnoredTarget(t *testing.T) {
 	gitOutput(t, dir, "commit", "-qm", "link")
 
 	out, err := runSley(t, dir, "bump", "patch", "--all")
-	if err == nil || !strings.Contains(out, "no tag of their own: web") {
+	if err == nil || !strings.Contains(out, "no tag of their own: \"web\"") {
 		t.Errorf("got error %v, output %q, want the warning for web", err, out)
 	}
 	if got := gitOutput(t, dir, "log", "-1", "--format=%B"); strings.Contains(got, "web/") {
@@ -942,9 +943,9 @@ func TestRegression_BumpAllRelease_RefusedFileWithoutTag(t *testing.T) {
 		tags    string
 		output  string
 	}{
-		{name: "post-bump error, own tags", config: releaseWorkspaceCfg, web: "2.0.0", refused: "web/.version", hook: true, files: "api/.version", tags: "api/v1.0.1", output: "no tag of their own: web."},
-		{name: "post-bump error, shared tag", config: coordinated, web: "1.0.0", refused: "web/.version", hook: true, files: "api/.version", output: "no tag of their own: web."},
-		{name: "pre-release without a tag", config: releaseWorkspaceCfg, web: "2.0.0", refused: "api/.version", args: []string{"--pre", "rc.1"}, files: "web/.version", tags: "web/v2.0.1-rc.1", output: "no tag of their own: api."},
+		{name: "post-bump error, own tags", config: releaseWorkspaceCfg, web: "2.0.0", refused: "web/.version", hook: true, files: "api/.version", tags: "api/v1.0.1", output: "no tag of their own: \"web\"."},
+		{name: "post-bump error, shared tag", config: coordinated, web: "1.0.0", refused: "web/.version", hook: true, files: "api/.version", output: "no tag of their own: \"web\"."},
+		{name: "pre-release without a tag", config: releaseWorkspaceCfg, web: "2.0.0", refused: "api/.version", args: []string{"--pre", "rc.1"}, files: "web/.version", tags: "web/v2.0.1-rc.1", output: "no tag of their own: \"api\"."},
 	}
 
 	for _, tt := range rows {
@@ -981,5 +982,155 @@ func TestRegression_BumpAllRelease_RefusedFileWithoutTag(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// "bump auto" commits the link and can tag a target that git ignores.
+func TestRegression_BumpAllRelease_AutoLinkToIgnoredTarget(t *testing.T) {
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, ".gitignore": "real\n"})
+	writeRepoFile(t, dir, "real", "1.0.0\n")
+	if err := os.Symlink("real", filepath.Join(dir, ".version")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	gitOutput(t, dir, "add", ".version")
+	gitOutput(t, dir, "commit", "-qm", "link")
+
+	out, err := runSley(t, dir, "bump", "auto")
+	if err != nil {
+		t.Errorf("bump failed: %v, output: %s", err, out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "v1.0.1" {
+		t.Errorf("tags: got %q, want v1.0.1", got)
+	}
+}
+
+// Each git check must find the file when the path has another letter case.
+func TestRegression_BumpAllRelease_OtherLetterCasePath(t *testing.T) {
+	rows := []struct {
+		name, ignore, bit string
+		absolute          bool
+		args              []string
+		version, tags     string // version of the file and tags after the run
+	}{
+		{name: "absolute path", absolute: true, args: []string{"patch"}, version: "1.0.1", tags: "v1.0.1"},
+		{name: "assume unchanged", bit: "--assume-unchanged", args: []string{"patch"}, version: "1.0.0"},
+		{name: "skip worktree", bit: "--skip-worktree", args: []string{"patch"}, version: "1.0.0"},
+		{name: "hidden file with an ignore rule", ignore: "api/\n", bit: "--assume-unchanged", args: []string{"auto"}, version: "1.0.0"},
+		{name: "tracked file with an ignore rule", ignore: "api/.version\n", args: []string{"patch"}, version: "1.0.1", tags: "v1.0.1"},
+	}
+
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			dir := filepath.Join(base, "repo")
+			initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, "api/.version": "1.0.0\n"})
+			if _, err := os.Stat(filepath.Join(dir, "API")); err != nil {
+				t.Skip("the file system is case-sensitive")
+			}
+			if tt.ignore != "" {
+				writeRepoFile(t, dir, ".gitignore", tt.ignore)
+				gitOutput(t, dir, "add", ".gitignore")
+				gitOutput(t, dir, "commit", "-qm", "ignore")
+			}
+			if tt.bit != "" {
+				gitOutput(t, dir, "update-index", tt.bit, "api/.version")
+			}
+			path := "API/.version"
+			if tt.absolute {
+				path = filepath.Join(base, "REPO", "api", ".version")
+			}
+
+			out, err := runSley(t, dir, append(append([]string{"bump"}, tt.args...), "--path", path)...)
+			if (err == nil) != (tt.tags != "") {
+				t.Errorf("got error %v, output: %s", err, out)
+			}
+			data, readErr := os.ReadFile(filepath.Join(dir, "api", ".version"))
+			if readErr != nil {
+				t.Fatalf("ReadFile: %v", readErr)
+			}
+			if got := strings.TrimSpace(string(data)); got != tt.version {
+				t.Errorf("version: got %q, want %q", got, tt.version)
+			}
+			if got := gitOutput(t, dir, "tag", "--list"); got != tt.tags {
+				t.Errorf("tags: got %q, want %q", got, tt.tags)
+			}
+		})
+	}
+}
+
+// A link whose target cannot go into the commit must stop only its release.
+func TestRegression_BumpAllRelease_RefusedLinkTarget(t *testing.T) {
+	for _, kind := range []string{"refused by git add", "in a submodule", "outside the repository"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			files := releaseWorkspaceFiles()
+			delete(files, "web/.version")
+			initTagPrefixRepo(t, dir, files)
+			target := "real"
+			switch kind {
+			case "refused by git add":
+				writeRepoFile(t, dir, "web/real", "2.0.0\n")
+			case "in a submodule":
+				lib := t.TempDir()
+				initTagPrefixRepo(t, lib, map[string]string{"v": "2.0.0\n"})
+				gitOutput(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+				target = "../lib/v"
+			default:
+				target = filepath.Join(t.TempDir(), "v")
+				writeRepoFile(t, filepath.Dir(target), "v", "2.0.0\n")
+			}
+			if err := os.Symlink(target, filepath.Join(dir, "web", ".version")); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			gitOutput(t, dir, "add", "-A")
+			gitOutput(t, dir, "commit", "-qm", "link")
+			if kind == "refused by git add" {
+				writeRepoFile(t, dir, ".git/info/attributes", "web/real text eol=crlf\n")
+				gitOutput(t, dir, "config", "core.safecrlf", "true")
+			}
+
+			out, err := runSley(t, dir, "bump", "patch", "--all")
+			if err == nil {
+				t.Errorf("got exit 0, want an error, output: %s", out)
+			}
+			for _, check := range []struct{ what, got, want string }{
+				{"commit message", gitOutput(t, dir, "log", "--format=%B", "-1"), "chore(release): api/v1.0.1"},
+				{"files of HEAD", gitOutput(t, dir, "show", "--name-only", "--format=", "HEAD"), "api/.version"},
+				{"tags", gitOutput(t, dir, "tag", "--list"), "api/v1.0.1"},
+			} {
+				if check.got != check.want {
+					t.Errorf("%s: got %q, want %q, output: %s", check.what, check.got, check.want, out)
+				}
+			}
+		})
+	}
+}
+
+// A pre-release without a tag needs no file in the commit. git refuses a file in
+// a submodule, and the commit has no old version of it.
+func TestRegression_BumpAllRelease_PrereleaseSubmoduleWithoutTag(t *testing.T) {
+	dir := t.TempDir()
+	files := releaseWorkspaceFiles()
+	delete(files, "web/.version")
+	delete(files, "web/.sley.yaml")
+	files["api/.sley.yaml"] = "path: .version\nplugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    tag-prereleases: true\n    prefix: \"api/v\"\n"
+	initTagPrefixRepo(t, dir, files)
+	lib := t.TempDir()
+	initTagPrefixRepo(t, lib, map[string]string{".version": "2.0.0\n", ".sley.yaml": "path: .version\n"})
+	gitOutput(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "web")
+	gitOutput(t, dir, "commit", "-qm", "submodule")
+
+	out, err := runSley(t, dir, "bump", "patch", "--all", "--pre", "rc.1")
+	if err != nil {
+		t.Errorf("bump failed: %v, output: %s", err, out)
+	}
+	if !strings.Contains(out, "not in the release commit") {
+		t.Errorf("got output %q, want the warning", out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "api/v1.0.1-rc.1" {
+		t.Errorf("tags: got %q, want api/v1.0.1-rc.1", got)
 	}
 }
