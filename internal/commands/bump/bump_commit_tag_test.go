@@ -210,7 +210,7 @@ func TestCommitAndTagAfterBump_WithoutBumpedPath(t *testing.T) {
 	}
 
 	// Call with empty bumpedPath (via createTagAfterBump)
-	err := createTagAfterBump(registry, version, "patch", nil)
+	err := createTagAfterBump(registry, version, "patch", "", nil)
 	if err != nil {
 		t.Errorf("expected nil error, got %v", err)
 	}

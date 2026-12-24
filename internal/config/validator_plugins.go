@@ -54,7 +54,7 @@ func (v *Validator) validateTagManagerConfig() {
 			if !v.isWorkspaceEnabled() {
 				v.addValidation("Plugin: tag-manager", true,
 					"Prefix uses {module_path} but workspace is not enabled; "+
-						"template variable will resolve to empty string", true)
+						"the variable is the directory of the version file, and is empty in the current directory", true)
 			}
 		} else if containsInvalidTagChars(prefix) {
 			v.addValidation("Plugin: tag-manager", false,

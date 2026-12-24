@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -206,14 +207,44 @@ func TestOSGitTagOperations_TagExists(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 
 		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if args[0] == "check-ref-format" {
+				return exec.Command("true")
+			}
 			return exec.Command("false")
 		})
 
 		_, err := ops.TagExists(context.Background(), "v1.0.0")
-		if err == nil {
-			t.Error("TagExists() expected error")
+		if err == nil || !strings.Contains(err.Error(), "failed to list tags") {
+			t.Errorf("TagExists() error = %v, want %q", err, "failed to list tags")
 		}
 	})
+
+	// A check that cannot run says nothing about the name.
+	checkFailures := []struct {
+		name string
+		cmd  []string
+		want string
+	}{
+		{"check cannot start", []string{"/nonexistent/git"}, "no such file"},
+		{"check fails", []string{"sh", "-c", "echo 'fatal: bad config' >&2; exit 128"}, "fatal: bad config: exit status 128"},
+		{"check fails without stderr", []string{"sh", "-c", "exit 128"}, "exit status 128"},
+		{"check exits 1 with stderr", []string{"sh", "-c", "echo 'xcrun: error: x' >&2; exit 1"}, "xcrun: error: x: exit status 1"},
+	}
+	for _, tt := range checkFailures {
+		t.Run(tt.name, func(t *testing.T) {
+			ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				return exec.Command(tt.cmd[0], tt.cmd[1:]...)
+			})
+
+			_, err := ops.TagExists(context.Background(), "v1.0.0")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("TagExists() error = %v, want one with %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "not a valid tag name") {
+				t.Errorf("TagExists() error = %v, want no report of an invalid name", err)
+			}
+		})
+	}
 }
 
 func TestOSGitTagOperations_GetLatestTag(t *testing.T) {
@@ -275,7 +306,8 @@ func TestOSGitTagOperations_PushTag(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 
 		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			if name != "git" || len(args) < 3 || args[0] != "push" || args[1] != "origin" {
+			// The full ref keeps a leading "+" from forcing the push
+			if name != "git" || len(args) != 3 || args[0] != "push" || args[1] != "origin" || args[2] != "refs/tags/v1.0.0" {
 				t.Errorf("unexpected command: %s %v", name, args)
 			}
 			return exec.Command("true")
@@ -609,18 +641,46 @@ func TestOSGitCommitOperations_Commit(t *testing.T) {
 
 func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 
-	t.Run("files modified", func(t *testing.T) {
-
-		ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			return exec.Command("printf", " M file1.txt\n?? file2.txt\nM  file3.txt")
-		})
-
-		files, err := ops.GetModifiedFiles(context.Background())
-		if err != nil {
-			t.Errorf("GetModifiedFiles() error = %v", err)
+	t.Run("paths", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			lines []string // git status --porcelain -z
+			want  []string
+		}{
+			{"unstaged change", []string{" M .version", " M a b.txt"}, []string{".version", "a b.txt"}},
+			{"staged and changed again", []string{"MM .version"}, []string{".version"}},
+			{"staged change", []string{"M  .version", "A  new.txt"}, []string{".version", "new.txt"}},
+			{"untracked", []string{"?? dir/"}, []string{"dir/"}},
+			{"unstaged deletion", []string{" D gone.txt"}, []string{"gone.txt"}},
+			{"staged deletion", []string{"D  gone.txt"}, []string{}},
+			{"staged rename", []string{"R  new.txt", "old.txt", " M .version"}, []string{"new.txt", ".version"}},
+			{"staged copy", []string{"C  copy.txt", "source.txt"}, []string{"copy.txt"}},
+			{"unstaged rename", []string{" R new.txt", "old.txt"}, []string{"new.txt", "old.txt"}},
+			{"unstaged copy", []string{" C copy.txt", "source.txt"}, []string{"copy.txt"}},
 		}
-		if len(files) != 3 {
-			t.Errorf("GetModifiedFiles() returned %d files, want 3: %v", len(files), files)
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var gotArgs []string
+				ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+					gotArgs = args
+					return exec.Command("printf", append([]string{`%s\0`}, tt.lines...)...)
+				})
+
+				files, err := ops.GetModifiedFiles(context.Background())
+				if err != nil {
+					t.Fatalf("GetModifiedFiles() error = %v", err)
+				}
+				want := make([]string, 0, len(tt.want))
+				for _, path := range tt.want {
+					want = append(want, ":(top,literal)"+path)
+				}
+				if !slices.Equal(files, want) {
+					t.Errorf("GetModifiedFiles() = %q, want %q", files, want)
+				}
+				if wantArgs := []string{"status", "--porcelain", "-z"}; !slices.Equal(gotArgs, wantArgs) {
+					t.Errorf("git args = %q, want %q", gotArgs, wantArgs)
+				}
+			})
 		}
 	})
 
@@ -662,4 +722,28 @@ func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 			t.Error("GetModifiedFiles() expected error")
 		}
 	})
+}
+
+func TestOSGitTagOperations_TagExists_RefusedName(t *testing.T) {
+	ops := NewOSGitTagOperations()
+	names := []string{
+		"",
+		"--format=x/v1.0.6",
+		"-d/v1.0.6",
+		".github/tool/v1.0.6",
+		"../cobra/v1.0.6",
+		"x..y/v1.0.6",
+		"a~b/v1.0.6",
+		"app[1]/v1.0.6",
+		"my app/v1.0.6",
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			_, err := ops.TagExists(t.Context(), name)
+			if err == nil || !strings.Contains(err.Error(), "not a valid tag name") {
+				t.Errorf("got error %v, want %q", err, "not a valid tag name")
+			}
+		})
+	}
 }

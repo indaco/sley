@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/indaco/sley/internal/semver"
@@ -1154,5 +1155,47 @@ func TestTagManagerPlugin_CommitChanges_CustomTemplate(t *testing.T) {
 	}
 	if commitMessage != "bump: 2.5.1 (2.5.1)" {
 		t.Errorf("CommitChanges() commit message = %q, want %q", commitMessage, "bump: 2.5.1 (2.5.1)")
+	}
+}
+
+func TestValidateTagAvailable_RefConflict(t *testing.T) {
+	listErr := errors.New("list failed")
+	tests := []struct {
+		name    string
+		tags    []string
+		listErr error
+		wantErr string
+	}{
+		{name: "tag on the first path", tags: []string{"services"}, wantErr: `tag "services" exists`},
+		{name: "tag on a middle path", tags: []string{"services/api"}, wantErr: `tag "services/api" exists`},
+		{name: "tag below the name", tags: []string{"services/api/v1.0.0/x"}, wantErr: `tag "services/api/v1.0.0/x" exists`},
+		{name: "similar names", tags: []string{"service", "services2", "services/ap", "services/api/v1.0.01"}},
+		{name: "list error", listErr: listErr, wantErr: "failed to check tag availability: list failed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := NewTagManagerWithOps(&Config{Prefix: "services/api/v"}, &MockGitTagOperations{
+				TagExistsFn: func(context.Context, string) (bool, error) { return false, nil },
+				ListTagsFn: func(_ context.Context, pattern string) ([]string, error) {
+					var found []string
+					for _, tag := range tt.tags {
+						below, isBelow := strings.CutSuffix(pattern, "*")
+						if tag == pattern || isBelow && strings.HasPrefix(tag, below) {
+							found = append(found, tag)
+						}
+					}
+					return found, tt.listErr
+				},
+			}, &MockGitCommitOperations{})
+
+			err := p.ValidateTagAvailable(semver.SemVersion{Major: 1})
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("got error %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("got error %v, want one with %q", err, tt.wantErr)
+			}
+		})
 	}
 }

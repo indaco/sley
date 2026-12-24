@@ -223,7 +223,7 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 	}
 
 	// Create tag after successful bump
-	if err := createTagAfterBump(registry, next, "auto", cfg); err != nil {
+	if err := createTagAfterBump(registry, next, "auto", path, cfg); err != nil {
 		return err
 	}
 
@@ -270,7 +270,7 @@ func runAutoPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plug
 		}
 	}
 
-	if err := executeVersionValidations(registry, next, current, "auto"); err != nil {
+	if err := executeVersionValidations(registry, next, current, "auto", path, cfg); err != nil {
 		return semver.SemVersion{}, nil, err
 	}
 	return next, undo, nil

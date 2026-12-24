@@ -139,7 +139,7 @@ type GitCommitOperations interface {
 	StageFiles(ctx context.Context, files ...string) error
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error
-	// GetModifiedFiles returns files with uncommitted changes (git status --porcelain).
+	// GetModifiedFiles returns the pathspecs of the uncommitted changes, for git add.
 	GetModifiedFiles(ctx context.Context) ([]string, error)
 }
 

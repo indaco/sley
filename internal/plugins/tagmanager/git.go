@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -78,6 +79,10 @@ func (g *OSGitTagOperations) CreateSignedTag(ctx context.Context, name, message,
 }
 
 func (g *OSGitTagOperations) TagExists(ctx context.Context, name string) (bool, error) {
+	if err := g.checkTagName(ctx, name); err != nil {
+		return false, err
+	}
+
 	cmd := g.execCommandContext(ctx, "git", "tag", "-l", name)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -89,6 +94,33 @@ func (g *OSGitTagOperations) TagExists(ctx context.Context, name string) (bool, 
 	// If the tag exists, git tag -l will output the tag name
 	output := strings.TrimSpace(stdout.String())
 	return output == name, nil
+}
+
+// checkTagName refuses a name early: git refuses it only after the release
+// commit, or reads a leading "-" as an option.
+func (g *OSGitTagOperations) checkTagName(ctx context.Context, name string) error {
+	invalid := fmt.Errorf("%q is not a valid tag name", name)
+	if strings.HasPrefix(name, "-") {
+		return invalid
+	}
+
+	cmd := g.execCommandContext(ctx, "git", "check-ref-format", "refs/tags/"+name)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	// git refuses a name with exit code 1 and no message
+	stderrMsg := strings.TrimSpace(stderr.String())
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 && stderrMsg == "" {
+		return invalid
+	}
+	if stderrMsg != "" {
+		err = fmt.Errorf("%s: %w", stderrMsg, err)
+	}
+	return fmt.Errorf("failed to check the tag name %q: %w", name, err)
 }
 
 func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
@@ -114,7 +146,8 @@ func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
 }
 
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", name)
+	// A leading "+" in a short name forces the push
+	cmd := g.execCommandContext(ctx, "git", "push", "origin", "refs/tags/"+name)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -235,7 +268,7 @@ func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) erro
 }
 
 func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string, error) {
-	cmd := g.execCommandContext(ctx, "git", "status", "--porcelain")
+	cmd := g.execCommandContext(ctx, "git", "status", "--porcelain", "-z")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -248,26 +281,34 @@ func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string,
 		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
-	output := strings.TrimSpace(stdout.String())
-	if output == "" {
-		return []string{}, nil
-	}
+	return statusPathspecs(stdout.String()), nil
+}
 
-	var files []string
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+// statusPathspecs reads the output of "git status --porcelain -z". Each entry
+// is "XY path", and X is a space for a change that is not staged.
+func statusPathspecs(output string) []string {
+	files := []string{}
+	// The paths start at the repo root and are not patterns
+	add := func(path string) { files = append(files, ":(top,literal)"+path) }
+
+	fields := strings.Split(output, "\x00")
+	for i := 0; i < len(fields); i++ {
+		if len(fields[i]) < 4 {
 			continue
 		}
-		// git status --porcelain output format: "XY filename"
-		// The filename starts at position 3
-		if len(line) > 3 {
-			files = append(files, strings.TrimSpace(line[3:]))
-		} else if len(line) > 2 {
-			files = append(files, strings.TrimSpace(line[2:]))
+		x, y, path := fields[i][0], fields[i][1], fields[i][3:]
+		// git add cannot find a path that is deleted in the index
+		if x != 'D' || y != ' ' {
+			add(path)
+		}
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++ // the old name follows
+			if y == 'R' && i < len(fields) {
+				add(fields[i]) // its removal is not staged
+			}
 		}
 	}
-	return files, nil
+	return files
 }
 
 // defaultGitTagOps is the default git tag operations instance used by package-level functions.

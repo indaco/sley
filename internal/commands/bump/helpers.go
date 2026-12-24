@@ -85,7 +85,7 @@ func calculateNewBuild(meta string, preserveMeta bool, currentBuild string) stri
 
 // validateTagAvailable checks if a tag can be created for the version.
 // Returns nil if tag manager is not enabled or tag is available.
-func validateTagAvailable(registry *plugins.PluginRegistry, version semver.SemVersion) error {
+func validateTagAvailable(registry *plugins.PluginRegistry, version semver.SemVersion, path string, cfg *config.Config) error {
 	tm := registry.GetTagManager()
 	if tm == nil {
 		return nil
@@ -95,14 +95,24 @@ func validateTagAvailable(registry *plugins.PluginRegistry, version semver.SemVe
 		return nil
 	}
 
+	restorePrefix, err := applyModuleTagPrefix(tm, path, cfg)
+	if err != nil {
+		return err
+	}
+	defer restorePrefix()
+
 	return tm.ValidateTagAvailable(version)
 }
 
-// applyModuleTagPrefix resolves the effective tag prefix for a module and
-// overrides the tag manager's prefix if it differs from root. Returns a
-// cleanup function that restores the original prefix (caller should defer it).
+// applyModuleTagPrefix sets the tag prefix and the module path of the module
+// that owns bumpedPath. Returns a cleanup function that restores the raw values
+// (caller should defer it).
 func applyModuleTagPrefix(tm tagmanager.TagManager, bumpedPath string, cfg *config.Config) (cleanup func(), err error) {
 	noop := func() {}
+	plugin, ok := tm.(*tagmanager.TagManagerPlugin)
+	if !ok {
+		return noop, nil
+	}
 	moduleDir := "."
 	if bumpedPath != "" {
 		moduleDir = filepath.Dir(bumpedPath)
@@ -113,40 +123,52 @@ func applyModuleTagPrefix(tm tagmanager.TagManager, bumpedPath string, cfg *conf
 			}
 		}
 	}
-	if moduleDir == "." || moduleDir == "" || cfg == nil {
-		return noop, nil
+	// The root module has an empty module path
+	if moduleDir == "." {
+		moduleDir = ""
 	}
-	moduleCfg, err := config.LoadConfigFromDir(moduleDir)
-	if err != nil {
-		return noop, err
+	originalPrefix := plugin.GetConfig().Prefix
+	prefix := originalPrefix
+	if moduleDir != "" && cfg != nil {
+		moduleCfg, err := config.LoadConfigFromDir(moduleDir)
+		if err != nil {
+			return noop, err
+		}
+		if moduleCfg != nil {
+			mergedCfg := config.MergeConfig(cfg, moduleCfg)
+			if mergedCfg.Plugins != nil && mergedCfg.Plugins.TagManager != nil {
+				prefix = mergedCfg.Plugins.TagManager.GetPrefix()
+			}
+		}
 	}
-	if moduleCfg == nil {
-		return noop, nil
-	}
-	mergedCfg := config.MergeConfig(cfg, moduleCfg)
-	if mergedCfg.Plugins == nil || mergedCfg.Plugins.TagManager == nil {
-		return noop, nil
-	}
-	effectivePrefix := tagmanager.InterpolatePrefix(
-		mergedCfg.Plugins.TagManager.GetPrefix(), moduleDir,
-	)
-	originalPrefix := tm.GetConfig().Prefix
-	if effectivePrefix != originalPrefix {
-		tm.(*tagmanager.TagManagerPlugin).SetPrefix(effectivePrefix)
-		return func() { tm.(*tagmanager.TagManagerPlugin).SetPrefix(originalPrefix) }, nil
-	}
-	return noop, nil
+	plugin.SetPrefix(tagmanager.InterpolatePrefix(prefix, moduleDir))
+	plugin.SetModulePath(moduleDir)
+	return func() {
+		plugin.SetPrefix(originalPrefix)
+		plugin.SetModulePath("")
+	}, nil
 }
 
 // createTagAfterBump creates a git tag for the version if tag manager is enabled.
-func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, cfg *config.Config) error {
-	return commitAndTagAfterBump(registry, version, bumpType, "", cfg)
+// bumpedPath selects the module. It is not staged: git can ignore the file.
+func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, cfg *config.Config) error {
+	return tagModuleRelease(registry, version, bumpType, bumpedPath, nil, cfg)
 }
 
 // commitAndTagAfterBump commits bump-modified files and creates a git tag.
 // When auto-create is enabled, it stages and commits the bumpedPath and any other
 // modified files before creating the tag so the tag points to the correct release commit.
 func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, bumpedPath string, cfg *config.Config) error {
+	var extraFiles []string
+	if bumpedPath != "" {
+		extraFiles = []string{bumpedPath}
+	}
+	return tagModuleRelease(registry, version, bumpType, bumpedPath, extraFiles, cfg)
+}
+
+// tagModuleRelease commits the modified files and extraFiles, then creates the
+// tag of the module that owns bumpedPath.
+func tagModuleRelease(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, extraFiles []string, cfg *config.Config) error {
 	tm := registry.GetTagManager()
 	if tm == nil {
 		return nil
@@ -164,10 +186,6 @@ func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemV
 	defer restorePrefix()
 
 	// Commit bump-modified files before creating the tag
-	var extraFiles []string
-	if bumpedPath != "" {
-		extraFiles = []string{bumpedPath}
-	}
 	if err := tm.CommitChanges(version, extraFiles); err != nil {
 		return fmt.Errorf("failed to commit release changes: %w", err)
 	}

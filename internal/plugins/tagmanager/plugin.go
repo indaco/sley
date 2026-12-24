@@ -72,7 +72,7 @@ type Config struct {
 	SigningKey string
 
 	// MessageTemplate is a template for the tag message.
-	// Supports placeholders: {version}, {tag}, {prefix}, {date}, {major}, {minor}, {patch}, {prerelease}, {build}
+	// Supports placeholders: {version}, {tag}, {prefix}, {module_path}, {date}, {major}, {minor}, {patch}, {prerelease}, {build}
 	// Default: "Release {version}" for annotated/signed tags.
 	MessageTemplate string
 
@@ -103,6 +103,8 @@ type TagManagerPlugin struct {
 	config    *Config
 	gitOps    core.GitTagOperations
 	commitOps core.GitCommitOperations
+	// modulePath is the value of {module_path} in message templates.
+	modulePath string
 }
 
 // Ensure TagManagerPlugin implements TagManager.
@@ -163,7 +165,7 @@ func (p *TagManagerPlugin) CreateTag(version semver.SemVersion, message string) 
 		if template == "" {
 			template = "Release {version}"
 		}
-		data := NewTemplateData(version, p.config.Prefix, "")
+		data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 		message = FormatMessage(template, data)
 	}
 
@@ -203,7 +205,7 @@ func (p *TagManagerPlugin) FormatTagMessage(version semver.SemVersion) string {
 	if template == "" {
 		template = "Release {version}"
 	}
-	data := NewTemplateData(version, p.config.Prefix, "")
+	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 	return FormatMessage(template, data)
 }
 
@@ -243,6 +245,28 @@ func (p *TagManagerPlugin) ValidateTagAvailable(version semver.SemVersion) error
 	if exists {
 		tagName := p.FormatTagName(version)
 		return fmt.Errorf("tag %s already exists", tagName)
+	}
+	return p.checkPathConflict(p.FormatTagName(version))
+}
+
+// checkPathConflict refuses a name when a tag uses a part of its path, or when
+// tags exist below it. git cannot create such a tag.
+func (p *TagManagerPlugin) checkPathConflict(name string) error {
+	patterns := []string{name + "/*"}
+	for i, r := range name {
+		if r == '/' {
+			patterns = append(patterns, name[:i])
+		}
+	}
+
+	for _, pattern := range patterns {
+		tags, err := p.gitOps.ListTags(context.TODO(), pattern)
+		if err != nil {
+			return fmt.Errorf("failed to check tag availability: %w", err)
+		}
+		if len(tags) > 0 {
+			return fmt.Errorf("tag %s cannot be created: tag %q exists", name, tags[0])
+		}
 	}
 	return nil
 }
@@ -287,7 +311,7 @@ func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles [
 	if template == "" {
 		template = "chore(release): {tag}"
 	}
-	data := NewTemplateData(version, p.config.Prefix, "")
+	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
 	message := FormatMessage(template, data)
 
 	// Create commit
@@ -322,6 +346,12 @@ func (p *TagManagerPlugin) GetConfig() *Config {
 // SetPrefix temporarily overrides the tag prefix for per-module configuration.
 func (p *TagManagerPlugin) SetPrefix(prefix string) {
 	p.config.Prefix = prefix
+}
+
+// SetModulePath sets the value of {module_path} in message templates.
+// The root module has an empty path.
+func (p *TagManagerPlugin) SetModulePath(path string) {
+	p.modulePath = path
 }
 
 // ShouldCreateTag determines if a tag should be created for the given version.
