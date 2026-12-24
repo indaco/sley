@@ -61,7 +61,7 @@ func TestCreateTagAfterBump(t *testing.T) {
 	t.Run("nil tag manager returns nil", func(t *testing.T) {
 
 		registry := plugins.NewPluginRegistry()
-		err := createTagAfterBump(registry, version, "minor", "", nil)
+		err := createTagAfterBump(registry, version, "minor", "", nil, false)
 		if err != nil {
 			t.Errorf("expected nil error, got %v", err)
 		}
@@ -286,7 +286,7 @@ func TestCreateTagAfterBump_Enabled(t *testing.T) {
 			t.Fatalf("failed to register tag manager: %v", err)
 		}
 
-		err := createTagAfterBump(registry, version, "patch", "", nil)
+		err := createTagAfterBump(registry, version, "patch", "", nil, false)
 		if err != nil {
 			t.Errorf("expected nil error for disabled plugin, got %v", err)
 		}

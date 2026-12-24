@@ -97,7 +97,7 @@ func runMultiModuleBump(
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
+	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks, silentOutput(cmd))
 }
 
 // markRestored reports the module at path as not written.
@@ -111,55 +111,75 @@ func markRestored(results []workspace.ExecutionResult, path string) {
 	}
 }
 
-// runPerModulePostBump executes post-bump actions, extension hooks, and commit/tag
-// sequentially for each successfully bumped module.
-func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks bool) error {
+// runPerModulePostBump executes post-bump actions and extension hooks
+// sequentially for each successfully bumped module, then makes one release commit
+// and tags the modules that had no error.
+func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks, silent bool) error {
 	var postBumpErrors []error
+	var releases []release
+	var failed []string
+	var checkOnly []release
 	for _, result := range results {
 		if !result.Success || result.Module == nil {
 			continue
 		}
-		if err := postBumpForModule(ctx, result, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks); err != nil {
+		rel, err := postBumpForModule(ctx, result, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks)
+		if err != nil {
 			postBumpErrors = append(postBumpErrors, err)
+			failed = append(failed, result.Module.Name)
+			if rel.path != "" {
+				checkOnly = append(checkOnly, rel)
+			}
+			continue
 		}
+		releases = append(releases, rel)
 	}
+
+	var moduleErr error
 	if len(postBumpErrors) > 0 {
-		return fmt.Errorf("%d module(s) had post-bump errors: %w", len(postBumpErrors), postBumpErrors[0])
+		moduleErr = fmt.Errorf("%d module(s) had post-bump errors: %w", len(postBumpErrors), postBumpErrors[0])
 	}
-	return nil
+	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, releaseReport{failed: failed, checkOnly: checkOnly, silent: silent}))
 }
 
-// postBumpForModule runs post-bump actions, extension hooks, and commit/tag for a single module.
-func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) error {
+// postBumpForModule runs post-bump actions and extension hooks for a single module.
+// It returns the release to commit and tag. After an error of a post-bump step,
+// the release is still set: its file can be in the commit.
+func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) (release, error) {
 	newVer, err := semver.ParseVersion(result.NewVersion)
 	if err != nil {
-		return fmt.Errorf("module %s: failed to parse new version %q: %w", result.Module.Name, result.NewVersion, err)
+		return release{}, fmt.Errorf("module %s: failed to parse new version %q: %w", result.Module.Name, result.NewVersion, err)
 	}
-	oldVer, err := semver.ParseVersion(result.OldVersion)
-	if err != nil {
-		return fmt.Errorf("module %s: failed to parse old version %q: %w", result.Module.Name, result.OldVersion, err)
+	modulePath := deriveModulePath(result.Module.RelPath)
+	effectiveCfg := resolveModuleConfig(cfg, modulePath, result.Module.Dir)
+	rel := release{
+		version:  newVer,
+		bumpType: bumpTypeStr,
+		path:     result.Module.Path,
+		file:     result.Module.Path,
+		cfg:      effectiveCfg,
+		module:   result.Module.Name,
 	}
 
-	modulePath := deriveModulePath(result.Module.RelPath)
+	oldVer, err := semver.ParseVersion(result.OldVersion)
+	if err != nil {
+		return rel, fmt.Errorf("module %s: failed to parse old version %q: %w", result.Module.Name, result.OldVersion, err)
+	}
+
 	moduleName := resolveModuleName(result.Module.Name)
-	effectiveCfg := resolveModuleConfig(cfg, modulePath, result.Module.Dir)
 
 	// Post-bump actions (dep-sync, changelog, audit-log)
 	independentVersioning := cfg != nil && cfg.Workspace != nil && cfg.Workspace.IsIndependentVersioning()
 	if err := executePostBumpActions(registry, newVer, oldVer, bumpTypeStr, result.Module.Path, moduleName, modulePath, independentVersioning); err != nil {
-		return fmt.Errorf("module %s: post-bump actions: %w", result.Module.Name, err)
+		return rel, fmt.Errorf("module %s: post-bump actions: %w", result.Module.Name, err)
 	}
 
 	// Post-bump extension hooks
 	if err := runPostBumpExtensionHooks(ctx, effectiveCfg, result.Module.Path, oldVer.String(), bumpTypeStr, skipHooks); err != nil {
-		return fmt.Errorf("module %s: post-bump hooks: %w", result.Module.Name, err)
+		return rel, fmt.Errorf("module %s: post-bump hooks: %w", result.Module.Name, err)
 	}
 
-	// Commit and tag
-	if err := commitAndTagAfterBump(registry, newVer, bumpTypeStr, result.Module.Path, effectiveCfg); err != nil {
-		return fmt.Errorf("module %s: commit/tag: %w", result.Module.Name, err)
-	}
-	return nil
+	return rel, nil
 }
 
 // runPreBumpPhase runs extension hooks and validations for all modules before any

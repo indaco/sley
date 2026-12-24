@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/semver"
@@ -35,8 +36,35 @@ type TagManager interface {
 	// GetConfig returns the plugin configuration.
 	GetConfig() *Config
 
-	// CommitChanges stages modified files and creates a commit before tagging.
-	CommitChanges(version semver.SemVersion, extraFiles []string) error
+	// TemplateData returns the placeholder values of a release, with the
+	// current prefix and module path.
+	TemplateData(version semver.SemVersion) TemplateData
+
+	// HidesChanges reports whether git ignores changes to path or its link target.
+	HidesChanges(path string) bool
+
+	// IgnoresFile reports whether an ignore rule keeps path or its link target
+	// out of a commit.
+	IgnoresFile(path string) bool
+
+	// StageFile adds one release file, and the files that it links to, to the
+	// next commit.
+	StageFile(path string) error
+
+	// CheckCommittedVersion reports an error when HEAD does not have version in
+	// the file at path. The error is core.ErrNotInCommit when HEAD has no version
+	// of the file.
+	CheckCommittedVersion(path string, version semver.SemVersion) error
+
+	// CheckUnmerged returns an error when the index has an unmerged path.
+	CheckUnmerged() error
+
+	// ShouldCreateTag reports whether a release of this version gets a tag.
+	ShouldCreateTag(version semver.SemVersion) bool
+
+	// CommitChanges stages modified files and makes one commit for all releases.
+	// The files in exclude stay out of it. It reports false when there is nothing to commit.
+	CommitChanges(releases []TemplateData, exclude []string) (bool, error)
 }
 
 // Config holds configuration for the tag manager plugin.
@@ -82,6 +110,8 @@ type Config struct {
 	CommitMessageTemplate string
 }
 
+const defaultCommitTemplate = "chore(release): {tag}"
+
 // DefaultConfig returns the default tag manager configuration.
 func DefaultConfig() *Config {
 	return &Config{
@@ -94,7 +124,7 @@ func DefaultConfig() *Config {
 		Sign:                  false,
 		SigningKey:            "",
 		MessageTemplate:       "Release {version}",
-		CommitMessageTemplate: "chore(release): {tag}",
+		CommitMessageTemplate: defaultCommitTemplate,
 	}
 }
 
@@ -105,6 +135,8 @@ type TagManagerPlugin struct {
 	commitOps core.GitCommitOperations
 	// modulePath is the value of {module_path} in message templates.
 	modulePath string
+	// hidden keeps the answers of HidesChanges. sley does not change them.
+	hidden map[string]bool
 }
 
 // Ensure TagManagerPlugin implements TagManager.
@@ -277,49 +309,104 @@ func (p *TagManagerPlugin) IsAutoCreateEnabled() bool {
 	return p.config.Enabled && p.config.AutoCreate
 }
 
-// CommitChanges stages modified files and creates a commit before tagging.
-// It detects modified files via git status plus any explicitly provided extraFiles,
-// then commits with a message formatted from the CommitMessageTemplate.
-func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles []string) error {
-	var filesToStage []string
+// TemplateData returns the placeholder values of a release.
+func (p *TagManagerPlugin) TemplateData(version semver.SemVersion) TemplateData {
+	return NewTemplateData(version, p.config.Prefix, p.modulePath)
+}
 
-	// Start with explicitly provided files (e.g., the .version file path)
-	filesToStage = append(filesToStage, extraFiles...)
-
-	// Also detect any other modified files via git status
-	ctx := context.TODO()
-	modified, err := p.commitOps.GetModifiedFiles(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to detect modified files: %w", err)
+// HidesChanges reports whether git ignores changes to path or its link target.
+func (p *TagManagerPlugin) HidesChanges(path string) bool {
+	if answer, ok := p.hidden[path]; ok {
+		return answer
 	}
-	filesToStage = append(filesToStage, modified...)
+	if p.hidden == nil {
+		p.hidden = make(map[string]bool)
+	}
+	p.hidden[path] = p.commitOps.HidesChanges(context.TODO(), path)
+	return p.hidden[path]
+}
+
+// StageFile adds one release file, and the files that it links to, to the next
+// commit.
+func (p *TagManagerPlugin) StageFile(path string) error {
+	return p.commitOps.StageFile(context.TODO(), path)
+}
+
+// CheckCommittedVersion reports an error when HEAD does not have version in the
+// file at path.
+func (p *TagManagerPlugin) CheckCommittedVersion(path string, version semver.SemVersion) error {
+	return p.commitOps.CheckCommittedVersion(context.TODO(), path, version.String())
+}
+
+// IgnoresFile reports whether an ignore rule keeps path or its link target
+// out of a commit.
+func (p *TagManagerPlugin) IgnoresFile(path string) bool {
+	return p.commitOps.IgnoresFile(context.TODO(), path)
+}
+
+// CheckUnmerged returns an error when the index has an unmerged path.
+func (p *TagManagerPlugin) CheckUnmerged() error {
+	_, err := p.commitOps.GetModifiedFiles(context.TODO())
+	return err
+}
+
+// CommitChanges stages modified files and makes one commit for all releases.
+// It takes the modified files from git status, without the files in exclude,
+// then commits with a message formatted from the CommitMessageTemplate.
+func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, exclude []string) (bool, error) {
+	ctx := context.TODO()
+	// git status gives all modified files. A file that git add refused stays out.
+	filesToStage, err := p.commitOps.GetModifiedFiles(ctx, exclude...)
+	if err != nil {
+		return false, fmt.Errorf("failed to detect modified files: %w", err)
+	}
 
 	// Deduplicate files
 	filesToStage = deduplicateStrings(filesToStage)
 
-	if len(filesToStage) == 0 {
-		return nil
+	if len(filesToStage) > 0 {
+		if err := p.commitOps.StageFiles(ctx, filesToStage...); err != nil {
+			return false, fmt.Errorf("failed to stage files: %w", err)
+		}
 	}
 
-	// Stage files
-	if err := p.commitOps.StageFiles(ctx, filesToStage...); err != nil {
-		return fmt.Errorf("failed to stage files: %w", err)
+	// The file list cannot tell this: it can have files with no change to HEAD.
+	staged, err := p.commitOps.HasStagedChanges(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check staged changes: %w", err)
+	}
+	if !staged {
+		return false, nil
 	}
 
 	// Format commit message using template
 	template := p.config.CommitMessageTemplate
 	if template == "" {
-		template = "chore(release): {tag}"
+		template = defaultCommitTemplate
 	}
-	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
+	data := JoinTemplateData(releases)
 	message := FormatMessage(template, data)
+	// Many tags make a long subject, and a commit-msg hook can refuse it. The
+	// loader sets the default, so an equal template is not a custom one.
+	if tags := distinctTags(releases); template == defaultCommitTemplate && len(tags) > 1 {
+		message = fmt.Sprintf("chore(release): %d tags\n\n%s", len(tags), strings.Join(tags, "\n"))
+	}
 
 	// Create commit
 	if err := p.commitOps.Commit(ctx, message); err != nil {
-		return fmt.Errorf("failed to commit: %w", err)
+		return false, fmt.Errorf("failed to commit: %w", err)
 	}
 
-	return nil
+	return true, nil
+}
+
+// distinctTags returns the tag names of the releases, each one time.
+func distinctTags(releases []TemplateData) []string {
+	tags := make([]string, 0, len(releases))
+	for i := range releases {
+		tags = append(tags, releases[i].Tag)
+	}
+	return deduplicateStrings(tags)
 }
 
 // deduplicateStrings removes duplicate strings while preserving order.
@@ -346,6 +433,11 @@ func (p *TagManagerPlugin) GetConfig() *Config {
 // SetPrefix temporarily overrides the tag prefix for per-module configuration.
 func (p *TagManagerPlugin) SetPrefix(prefix string) {
 	p.config.Prefix = prefix
+}
+
+// SetTagPrereleases temporarily overrides pre-release tagging for a module.
+func (p *TagManagerPlugin) SetTagPrereleases(enabled bool) {
+	p.config.TagPrereleases = enabled
 }
 
 // SetModulePath sets the value of {module_path} in message templates.

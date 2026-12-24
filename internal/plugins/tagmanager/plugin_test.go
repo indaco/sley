@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -928,14 +929,16 @@ func TestTagManagerPlugin_CommitChanges_AutoDetect(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 2, Minor: 0, Patch: 0}
-	err := tm.CommitChanges(version, []string{".version"})
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, []string{"refused"})
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
 
-	// Should include extraFiles + auto-detected files
-	if len(stagedFiles) != 3 {
-		t.Errorf("CommitChanges() staged %d files, want 3: %v", len(stagedFiles), stagedFiles)
+	if len(stagedFiles) != 2 {
+		t.Errorf("CommitChanges() staged %d files, want 2: %v", len(stagedFiles), stagedFiles)
+	}
+	if want := []string{"refused"}; !slices.Equal(mockCommitOps.Excluded, want) {
+		t.Errorf("excluded: got %v, want %v", mockCommitOps.Excluded, want)
 	}
 }
 
@@ -945,7 +948,7 @@ func TestTagManagerPlugin_CommitChanges_Deduplication(t *testing.T) {
 
 	mockCommitOps := &MockGitCommitOperations{
 		GetModifiedFilesFn: func(ctx context.Context) ([]string, error) {
-			return []string{".version", "other.txt"}, nil
+			return []string{".version", "other.txt", ".version"}, nil
 		},
 		StageFilesFn: func(ctx context.Context, files ...string) error {
 			stagedFiles = files
@@ -965,8 +968,7 @@ func TestTagManagerPlugin_CommitChanges_Deduplication(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 1, Minor: 0, Patch: 0}
-	// extraFiles includes .version, which also appears in auto-detected files
-	err := tm.CommitChanges(version, []string{".version"})
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, nil)
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
@@ -995,7 +997,7 @@ func TestTagManagerPlugin_CommitChanges_StageError(t *testing.T) {
 	}
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
-	err := tm.CommitChanges(semver.SemVersion{Major: 1, Minor: 0, Patch: 0}, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(semver.SemVersion{Major: 1})}, nil)
 	if err == nil {
 		t.Error("CommitChanges() expected error when staging fails")
 	}
@@ -1022,7 +1024,7 @@ func TestTagManagerPlugin_CommitChanges_CommitError(t *testing.T) {
 	}
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
-	err := tm.CommitChanges(semver.SemVersion{Major: 1, Minor: 0, Patch: 0}, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(semver.SemVersion{Major: 1})}, nil)
 	if err == nil {
 		t.Error("CommitChanges() expected error when commit fails")
 	}
@@ -1043,7 +1045,7 @@ func TestTagManagerPlugin_CommitChanges_GetModifiedError(t *testing.T) {
 	}
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
-	err := tm.CommitChanges(semver.SemVersion{Major: 1, Minor: 0, Patch: 0}, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(semver.SemVersion{Major: 1})}, nil)
 	if err == nil {
 		t.Error("CommitChanges() expected error when GetModifiedFiles fails")
 	}
@@ -1062,6 +1064,7 @@ func TestTagManagerPlugin_CommitChanges_NoFilesToStage(t *testing.T) {
 			stageCalled = true
 			return nil
 		},
+		HasStagedChangesFn: func(context.Context) (bool, error) { return false, nil },
 		CommitFn: func(ctx context.Context, message string) error {
 			commitCalled = true
 			return nil
@@ -1076,7 +1079,7 @@ func TestTagManagerPlugin_CommitChanges_NoFilesToStage(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	// No extra files and no modified files detected
-	err := tm.CommitChanges(semver.SemVersion{Major: 1, Minor: 0, Patch: 0}, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(semver.SemVersion{Major: 1})}, nil)
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
@@ -1114,7 +1117,7 @@ func TestTagManagerPlugin_CommitChanges_DefaultTemplate(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 3, Minor: 1, Patch: 0}
-	err := tm.CommitChanges(version, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, nil)
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
@@ -1149,7 +1152,7 @@ func TestTagManagerPlugin_CommitChanges_CustomTemplate(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 2, Minor: 5, Patch: 1}
-	err := tm.CommitChanges(version, nil)
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, nil)
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}

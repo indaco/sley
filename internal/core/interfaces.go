@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 )
 
@@ -133,14 +134,37 @@ type GitTagOperations interface {
 	DeleteRemoteTag(ctx context.Context, name string) error
 }
 
+// ErrNotInCommit reports a file that the last commit does not have.
+var ErrNotInCommit = errors.New("the commit does not have the file")
+
 // GitCommitOperations provides git staging and commit capabilities.
 type GitCommitOperations interface {
 	// StageFiles stages the specified files for commit (git add).
 	StageFiles(ctx context.Context, files ...string) error
+
+	// StageFile stages one release file and, when it is a symbolic link, each
+	// file that it leads to. After an error, git can have some of them staged.
+	StageFile(ctx context.Context, path string) error
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error
 	// GetModifiedFiles returns the pathspecs of the uncommitted changes, for git add.
-	GetModifiedFiles(ctx context.Context) ([]string, error)
+	// The result does not have the files in exclude.
+	GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error)
+	// HasStagedChanges reports whether the index differs from HEAD.
+	HasStagedChanges(ctx context.Context) (bool, error)
+	// HidesChanges reports whether an index bit makes git ignore changes to path
+	// or to its link target.
+	HidesChanges(ctx context.Context, path string) bool
+
+	// IgnoresFile reports whether an ignore rule keeps path or its link target
+	// out of a commit.
+	IgnoresFile(ctx context.Context, path string) bool
+
+	// CheckCommittedVersion reports an error when HEAD does not have version in
+	// the file at path or, for a symbolic link, in its target. The error is
+	// ErrNotInCommit when HEAD has no version of the file: no target, and no
+	// old file or old link at the name of a link.
+	CheckCommittedVersion(ctx context.Context, path, version string) error
 }
 
 // GitCommitReader reads git commit information.

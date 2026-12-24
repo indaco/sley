@@ -684,6 +684,19 @@ func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("unmerged", func(t *testing.T) {
+		for _, state := range []string{"DD", "AU", "UD", "UA", "DU", "AA", "UU"} {
+			ops := createTestGitCommitOps(func(context.Context, string, ...string) *exec.Cmd {
+				return exec.Command("printf", `%s\0`, " M .version", state+" shared")
+			})
+
+			files, err := ops.GetModifiedFiles(t.Context())
+			if err == nil || !strings.Contains(err.Error(), `unmerged path "shared"`) || files != nil {
+				t.Errorf("%s: got %q and error %v, want the unmerged path", state, files, err)
+			}
+		}
+	})
+
 	t.Run("no modified files", func(t *testing.T) {
 
 		ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {

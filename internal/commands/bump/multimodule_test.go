@@ -370,18 +370,6 @@ func TestPostBumpErrorCollection(t *testing.T) {
 			wantCount:    3,
 			wantFirstMsg: "core",
 		},
-		{
-			name: "errors from different phases are collected together",
-			moduleErrors: []struct {
-				moduleName string
-				err        error
-			}{
-				{moduleName: "alpha", err: fmt.Errorf("post-bump actions: dep-sync error")},
-				{moduleName: "beta", err: fmt.Errorf("commit/tag: git tag failed")},
-			},
-			wantCount:    2,
-			wantFirstMsg: "alpha",
-		},
 	}
 
 	for _, tt := range tests {

@@ -223,7 +223,7 @@ func runSingleModuleAuto(ctx context.Context, cmd *cli.Command, cfg *config.Conf
 	}
 
 	// Create tag after successful bump
-	if err := createTagAfterBump(registry, next, "auto", path, cfg); err != nil {
+	if err := createTagAfterBump(registry, next, "auto", path, cfg, silentOutput(cmd)); err != nil {
 		return err
 	}
 

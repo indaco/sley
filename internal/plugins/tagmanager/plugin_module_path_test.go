@@ -52,7 +52,7 @@ func TestSetModulePath_Templates(t *testing.T) {
 			if tagMessage != tt.want {
 				t.Errorf("tag message: got %q, want %q", tagMessage, tt.want)
 			}
-			if err := p.CommitChanges(version, nil); err != nil {
+			if _, err := p.CommitChanges([]TemplateData{p.TemplateData(version)}, nil); err != nil {
 				t.Fatalf("CommitChanges: %v", err)
 			}
 			if commitMessage != tt.want {

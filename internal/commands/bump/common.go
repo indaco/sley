@@ -92,7 +92,7 @@ func executeSingleModuleBump(
 	}
 
 	// Commit (if auto-commit enabled) and create tag after successful bump
-	return commitAndTagAfterBump(registry, result.NewVersion, params.bumpType, execCtx.Path, cfg)
+	return commitAndTagAfterBump(registry, result.NewVersion, params.bumpType, execCtx.Path, cfg, silentOutput(cmd))
 }
 
 // executePreBumpValidations runs all validation checks before performing a bump.

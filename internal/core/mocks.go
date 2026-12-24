@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -476,14 +478,21 @@ type MockGitCommitOperations struct {
 	StageFilesErr  error
 	CommitErr      error
 	GetModifiedErr error
+	HasStagedErr   error
 
 	// Response values
 	ModifiedFiles []string
+	NothingStaged bool
+	HiddenFiles   []string
+	IgnoredFiles  []string
 
 	// Call tracking
 	StagedFiles      []string
 	CommitMessages   []string
 	GetModifiedCalls int
+
+	// StaleFiles are the files without the release version in the commit.
+	StaleFiles []string
 }
 
 // NewMockGitCommitOperations creates a new MockGitCommitOperations.
@@ -492,6 +501,10 @@ func NewMockGitCommitOperations() *MockGitCommitOperations {
 		StagedFiles:    make([]string, 0),
 		CommitMessages: make([]string, 0),
 	}
+}
+
+func (m *MockGitCommitOperations) StageFile(ctx context.Context, path string) error {
+	return m.StageFiles(ctx, path)
 }
 
 func (m *MockGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
@@ -514,7 +527,7 @@ func (m *MockGitCommitOperations) Commit(ctx context.Context, message string) er
 	return nil
 }
 
-func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string, error) {
+func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.GetModifiedCalls++
@@ -522,6 +535,36 @@ func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]strin
 		return nil, m.GetModifiedErr
 	}
 	return m.ModifiedFiles, nil
+}
+
+func (m *MockGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.HiddenFiles, path)
+}
+
+func (m *MockGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.IgnoredFiles, path)
+}
+
+func (m *MockGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.Contains(m.StaleFiles, path) {
+		return fmt.Errorf("the commit does not have version %q in %s", version, path)
+	}
+	return nil
+}
+
+func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.HasStagedErr != nil {
+		return false, m.HasStagedErr
+	}
+	return !m.NothingStaged, nil
 }
 
 // MockGitCommitReader is a mock git commit reader for testing.

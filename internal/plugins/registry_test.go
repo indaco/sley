@@ -37,10 +37,25 @@ func (m *mockTagManager) GetLatestTag() (semver.SemVersion, error) {
 func (m *mockTagManager) ValidateTagAvailable(version semver.SemVersion) error {
 	return nil
 }
-func (m *mockTagManager) FormatTagName(version semver.SemVersion) string      { return "v1.0.0" }
-func (m *mockTagManager) IsAutoCreateEnabled() bool                           { return false }
-func (m *mockTagManager) GetConfig() *tagmanager.Config                       { return tagmanager.DefaultConfig() }
-func (m *mockTagManager) CommitChanges(_ semver.SemVersion, _ []string) error { return nil }
+func (m *mockTagManager) FormatTagName(version semver.SemVersion) string { return "v1.0.0" }
+func (m *mockTagManager) IsAutoCreateEnabled() bool                      { return false }
+func (m *mockTagManager) GetConfig() *tagmanager.Config                  { return tagmanager.DefaultConfig() }
+func (m *mockTagManager) TemplateData(v semver.SemVersion) tagmanager.TemplateData {
+	return tagmanager.NewTemplateData(v, "v", "")
+}
+func (m *mockTagManager) HidesChanges(string) bool { return false }
+func (m *mockTagManager) IgnoresFile(string) bool  { return false }
+func (m *mockTagManager) StageFile(string) error   { return nil }
+func (m *mockTagManager) CheckCommittedVersion(string, semver.SemVersion) error {
+	return nil
+}
+func (m *mockTagManager) CheckUnmerged() error { return nil }
+func (m *mockTagManager) ShouldCreateTag(semver.SemVersion) bool {
+	return true
+}
+func (m *mockTagManager) CommitChanges(_ []tagmanager.TemplateData, _ []string) (bool, error) {
+	return true, nil
+}
 
 func TestPluginRegistry_CommitParser(t *testing.T) {
 	t.Parallel()
