@@ -10,7 +10,8 @@ plugins:
     # Tag settings
     prefix: "v"
     annotate: true
-    # Set to true to also create tags for pre-release versions
+    # Set to true to also create tags for pre-release versions. When false, a
+    # bump to a pre-release makes no release commit and no tag.
     tag-prereleases: false
 
     # Automatic tagging during bump
@@ -25,9 +26,10 @@ plugins:
     # With a bump of more than one module (--all, --modules, --pattern), one
     # commit covers all modules. Each placeholder has the distinct non-empty values
     # of the modules, joined with ", ". Use {version}, not {major}.{minor}.{patch}.
-    # The default subject lists every tag. A commit-msg hook that limits the length
-    # of the subject can reject it. Then no tag is created. A template without
-    # placeholders prevents this.
+    # When the template is the default and the run has more than one tag, the
+    # subject is "chore(release): N tags" and the body lists the tags. A custom
+    # template keeps its subject. A commit-msg hook can reject a long subject.
+    # Then no tag is created.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)
