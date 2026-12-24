@@ -329,7 +329,7 @@ func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path,
 // checkCommittedLink reports an error when HEAD has an old entry at the name of
 // link: another link, or a normal file with another version.
 func (g *OSGitCommitOperations) checkCommittedLink(ctx context.Context, link repoFile, version string) error {
-	entry, err := g.execCommandContext(ctx, "git", "ls-tree", "-z", "--full-tree", "HEAD", "--", link.name).Output()
+	entry, err := g.execCommandContext(ctx, "git", "ls-tree", "-z", "--full-tree", "HEAD", "--", statusPrefix+link.name).Output()
 	if err != nil {
 		return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
 	}
@@ -397,7 +397,8 @@ func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string)
 }
 
 // StageFile adds the file at path, and the files that it leads to when path is a
-// link. One git add takes all of them: when git refuses one, it stages none.
+// link. One git add takes all of them. git can stage some and still report an
+// error, for example with add.ignoreErrors.
 func (g *OSGitCommitOperations) StageFile(ctx context.Context, path string) error {
 	files, err := g.repoFiles(ctx, path)
 	if err != nil {

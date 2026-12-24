@@ -143,7 +143,7 @@ type GitCommitOperations interface {
 	StageFiles(ctx context.Context, files ...string) error
 
 	// StageFile stages one release file and, when it is a symbolic link, each
-	// file that it leads to. It stages none when git refuses one.
+	// file that it leads to. After an error, git can have some of them staged.
 	StageFile(ctx context.Context, path string) error
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error

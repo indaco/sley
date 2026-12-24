@@ -439,13 +439,13 @@ func TestOSGitCommitOperations_IgnoresFile_PatternCharacters(t *testing.T) {
 	}
 }
 
-// HEAD has a normal file or a link where the work tree now has a new link.
 // replacedFilesRepo commits files and links at version 1.0.0, then puts links
 // with other targets at some of their names.
 func replacedFilesRepo(t *testing.T, outside string) {
 	t.Helper()
 	run, write := gitRepo(t)
 	write("file", "1.0.0\n")
+	write("kept", "1.0.0\n")
 	write("untracked target", "1.0.0\n")
 	for name, target := range map[string]string{"link": outside, "chain": filepath.Join(filepath.Dir(outside), "back")} {
 		if err := os.Symlink(target, name); err != nil {
@@ -464,10 +464,17 @@ func replacedFilesRepo(t *testing.T, outside string) {
 			t.Fatalf("Symlink: %v", err)
 		}
 	}
+	// git reads a ":" at the start of a path as pathspec magic.
+	if err := os.Mkdir(":d", 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	if err := os.Symlink("../file", ":d/moved"); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
 	run("add", "-A")
 	run("commit", "-qm", "init", "--no-verify")
 	write("new", "1.0.1\n")
-	for name, target := range map[string]string{"file": outside, "untracked target": "new", "moved": "other", "hop": "other"} {
+	for name, target := range map[string]string{"file": outside, "untracked target": "new", "moved": "other", "hop": "other", "kept": "other", ":d/moved": "../other"} {
 		if err := os.Remove(name); err != nil {
 			t.Fatalf("Remove: %v", err)
 		}
@@ -477,6 +484,7 @@ func replacedFilesRepo(t *testing.T, outside string) {
 	}
 }
 
+// HEAD has a normal file or a link where the work tree now has a new link.
 func TestOSGitCommitOperations_CheckCommittedVersion_ReplacedFile(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "v")
 	if err := os.WriteFile(outside, []byte("1.0.1\n"), 0o600); err != nil {
@@ -497,6 +505,9 @@ func TestOSGitCommitOperations_CheckCommittedVersion_ReplacedFile(t *testing.T) 
 		// HEAD has the target with the new version, and not the link to it.
 		{name: "moved", wantErr: `the commit has another link in "moved"`},
 		{name: "middle", wantErr: `the commit has another link in "hop"`},
+		// HEAD has the target with the new version, and an old file at the link.
+		{name: "kept", wantErr: `the commit has version "1.0.0" in "kept"`},
+		{name: ":d/moved", wantErr: `the commit has another link in ":d/moved"`},
 		{name: "list error", fail: "ls-tree", wantErr: `failed to read "file" from the commit`},
 		{name: "read error", fail: "cat-file", wantErr: `failed to read "file" from the commit`},
 		{name: "link read error", fail: "cat-file", path: "moved", wantErr: `failed to read "moved" from the commit`},
@@ -608,5 +619,60 @@ func TestOSGitCommitOperations_CheckCommittedVersion_LinkRemoved(t *testing.T) {
 	err := ops.CheckCommittedVersion(t.Context(), "link", "1.0.1")
 	if err == nil || errors.Is(err, core.ErrNotInCommit) || !strings.Contains(err.Error(), `failed to read the link "link"`) {
 		t.Errorf("got %v, want a link error", err)
+	}
+}
+
+// git has no content for a link outside of the repository.
+func TestOSGitCommitOperations_RepoFiles_OutsideMiddleLink(t *testing.T) {
+	_, write := gitRepo(t)
+	write("real", "1.0.1\n")
+	target, err := filepath.Abs("real")
+	if err != nil {
+		t.Fatalf("Abs: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "middle")
+	for name, target := range map[string]string{outside: target, "link": outside} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+
+	files, err := (&OSGitCommitOperations{execCommandContext: exec.CommandContext}).repoFiles(t.Context(), "link")
+	if err != nil {
+		t.Fatalf("repoFiles: %v", err)
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, f.name)
+	}
+	if want := []string{"link", "real"}; !slices.Equal(names, want) {
+		t.Errorf("got %q, want %q", names, want)
+	}
+}
+
+// ".." after a linked directory leaves the directory that the link leads to.
+func TestPathEntries_ParentOfLinkedDirectory(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	t.Chdir(dir)
+	if err := os.MkdirAll("a/b", 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	for _, name := range []string{"a/real", "real"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	for name, target := range map[string]string{"down": "a/b", "v": "down/../real"} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+
+	want := []string{filepath.Join(dir, "v"), filepath.Join(dir, "a", "real")}
+	if got := pathEntries("v"); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

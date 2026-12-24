@@ -1329,26 +1329,42 @@ func assertNoSharedTag(t *testing.T, dir, out string, err error) {
 // HEAD keeps the old link when git add refuses the target of the new one.
 func TestRegression_BumpAllRelease_LinkRepointed(t *testing.T) {
 	for _, kind := range []string{"in a submodule", "outside the repository"} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			files := sharedTagFiles()
-			delete(files, "web/.version")
-			files["web/real"] = "1.0.0\n"
-			initTagPrefixRepo(t, dir, files)
-			if err := os.Symlink("real", filepath.Join(dir, "web", ".version")); err != nil {
-				t.Fatalf("Symlink: %v", err)
-			}
-			gitOutput(t, dir, "add", "-A")
-			gitOutput(t, dir, "commit", "-qm", "link")
-			linkToRefusedFile(t, dir, "web/.version", kind, "1.0.0")
-			if kind == "in a submodule" {
-				gitOutput(t, dir, "commit", "-qm", "submodule", "--", ".gitmodules", "lib")
-			}
+		for _, pre := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s pre-release %v", kind, pre), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				files := sharedTagFiles()
+				args := []string{"bump", "patch", "--all"}
+				want := ""
+				if pre {
+					// api has a tag, and web has a pre-release without a tag.
+					delete(files, "web/.sley.yaml")
+					files["api/.sley.yaml"] = "path: .version\nplugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    tag-prereleases: true\n    prefix: \"api/v\"\n"
+					args = append(args, "--pre", "rc.1")
+					want = "api/v1.0.1-rc.1"
+				}
+				delete(files, "web/.version")
+				files["web/real"] = "1.0.0\n"
+				initTagPrefixRepo(t, dir, files)
+				if err := os.Symlink("real", filepath.Join(dir, "web", ".version")); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+				gitOutput(t, dir, "add", "-A")
+				gitOutput(t, dir, "commit", "-qm", "link")
+				linkToRefusedFile(t, dir, "web/.version", kind, "1.0.0")
+				if kind == "in a submodule" {
+					gitOutput(t, dir, "commit", "-qm", "submodule", "--", ".gitmodules", "lib")
+				}
 
-			out, err := runSley(t, dir, "bump", "patch", "--all")
-			assertNoSharedTag(t, dir, out, err)
-		})
+				out, err := runSley(t, dir, args...)
+				if err == nil {
+					t.Errorf("got exit 0, want an error, output: %s", out)
+				}
+				if got := gitOutput(t, dir, "tag", "--list"); got != want {
+					t.Errorf("tags: got %q, want %q, output: %s", got, want, out)
+				}
+			})
+		}
 	}
 }
 
