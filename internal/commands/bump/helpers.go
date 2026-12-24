@@ -432,7 +432,7 @@ func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []rel
 		r := &sel.untagged[i]
 		if r.file != "" {
 			if reason := leftOut(tm, r.file); reason != "" {
-				sel.skipped = append(sel.skipped, fmt.Sprintf("%q or its link target is not in the release commit: %s", r.file, reason))
+				sel.skipped = append(sel.skipped, fmt.Sprintf("The release commit can lack the new version of %q: %s", r.file, reason))
 			}
 		}
 		if err := add(r); err != nil {
@@ -445,9 +445,9 @@ func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []rel
 func leftOut(tm tagmanager.TagManager, file string) string {
 	switch {
 	case tm.HidesChanges(file):
-		return "git ignores changes to it"
+		return "git ignores changes to this file or its link target"
 	case tm.IgnoresFile(file):
-		return "git ignores it"
+		return "git ignores this file or its link target"
 	}
 	return ""
 }

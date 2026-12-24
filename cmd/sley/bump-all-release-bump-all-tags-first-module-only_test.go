@@ -1302,7 +1302,7 @@ func TestRegression_BumpAllRelease_PrereleaseIgnoredWithoutTag(t *testing.T) {
 			if err != nil {
 				t.Errorf("bump failed: %v, output: %s", err, out)
 			}
-			if !strings.Contains(out, "not in the release commit") {
+			if !strings.Contains(out, "release commit can lack the new version") {
 				t.Errorf("got output %q, want the warning", out)
 			}
 		})

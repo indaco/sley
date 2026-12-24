@@ -711,8 +711,8 @@ func TestStageUntagged(t *testing.T) {
 	stageUntagged(plugin, &sel, append(releases("failed", "refused-failed"), release{}))
 
 	skipped := []string{
-		`"hidden" or its link target is not in the release commit: git ignores changes to it`,
-		`"ignored" or its link target is not in the release commit: git ignores it`,
+		`The release commit can lack the new version of "hidden": git ignores changes to this file or its link target`,
+		`The release commit can lack the new version of "ignored": git ignores this file or its link target`,
 	}
 	if !slices.Equal(sel.skipped, skipped) {
 		t.Errorf("skipped: got %q, want %q", sel.skipped, skipped)
