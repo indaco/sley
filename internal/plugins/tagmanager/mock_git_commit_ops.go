@@ -15,6 +15,8 @@ type MockGitCommitOperations struct {
 	HasStagedChangesFn func(ctx context.Context) (bool, error)
 	HidesChangesFn     func(ctx context.Context, path string) bool
 	IgnoresFileFn      func(ctx context.Context, path string) bool
+
+	CheckCommittedVersionFn func(ctx context.Context, path, version string) error
 }
 
 // Verify MockGitCommitOperations implements core.GitCommitOperations.
@@ -60,4 +62,12 @@ func (m *MockGitCommitOperations) HidesChanges(ctx context.Context, path string)
 // IgnoresFile implements core.GitCommitOperations.
 func (m *MockGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
 	return m.IgnoresFileFn != nil && m.IgnoresFileFn(ctx, path)
+}
+
+// CheckCommittedVersion implements core.GitCommitOperations.
+func (m *MockGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
+	if m.CheckCommittedVersionFn != nil {
+		return m.CheckCommittedVersionFn(ctx, path, version)
+	}
+	return nil
 }

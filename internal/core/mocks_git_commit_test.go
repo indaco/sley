@@ -48,3 +48,13 @@ func TestMockGitCommitOperations_IgnoresFile(t *testing.T) {
 		}
 	}
 }
+
+func TestMockGitCommitOperations_CheckCommittedVersion(t *testing.T) {
+	mock := &MockGitCommitOperations{StaleFiles: []string{".version"}}
+
+	for path, wantErr := range map[string]bool{".version": true, "other": false} {
+		if err := mock.CheckCommittedVersion(t.Context(), path, "1.0.0"); (err != nil) != wantErr {
+			t.Errorf("%s: got %v", path, err)
+		}
+	}
+}

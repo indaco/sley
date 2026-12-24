@@ -46,6 +46,13 @@ type TagManager interface {
 	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
 	IgnoresFile(path string) bool
 
+	// StageFile adds one file to the next release commit.
+	StageFile(path string) error
+
+	// CheckCommittedVersion reports an error when HEAD does not have version in
+	// the file at path.
+	CheckCommittedVersion(path string, version semver.SemVersion) error
+
 	// CheckUnmerged returns an error when the index has an unmerged path.
 	CheckUnmerged() error
 
@@ -314,6 +321,17 @@ func (p *TagManagerPlugin) HidesChanges(path string) bool {
 	}
 	p.hidden[path] = p.commitOps.HidesChanges(context.TODO(), path)
 	return p.hidden[path]
+}
+
+// StageFile adds one file to the next release commit.
+func (p *TagManagerPlugin) StageFile(path string) error {
+	return p.commitOps.StageFiles(context.TODO(), path)
+}
+
+// CheckCommittedVersion reports an error when HEAD does not have version in the
+// file at path.
+func (p *TagManagerPlugin) CheckCommittedVersion(path string, version semver.SemVersion) error {
+	return p.commitOps.CheckCommittedVersion(context.TODO(), path, version.String())
 }
 
 // IgnoresFile reports whether an ignore rule keeps path out of a commit.

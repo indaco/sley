@@ -148,6 +148,10 @@ type GitCommitOperations interface {
 
 	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
 	IgnoresFile(ctx context.Context, path string) bool
+
+	// CheckCommittedVersion reports an error when HEAD does not have version in
+	// the file at path or, for a symbolic link, in its target.
+	CheckCommittedVersion(ctx context.Context, path, version string) error
 }
 
 // GitCommitReader reads git commit information.

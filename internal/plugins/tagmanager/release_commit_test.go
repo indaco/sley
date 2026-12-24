@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -295,4 +297,86 @@ func TestTagManagerPlugin_HidesChanges_AsksGitOneTime(t *testing.T) {
 	if want := map[string]int{"hidden": 1, "shown": 1}; !maps.Equal(calls, want) {
 		t.Errorf("git calls: got %v, want %v", calls, want)
 	}
+}
+
+func TestOSGitCommitOperations_CheckCommittedVersion(t *testing.T) {
+	dir := t.TempDir()
+	initReleaseRepo(t, dir)
+	t.Chdir(dir)
+
+	rows := []struct {
+		name    string
+		path    string
+		version string
+		wantErr string
+	}{
+		{name: "version in the commit", path: ".version", version: "1.0.0"},
+		{name: "old version in the commit", path: ".version", version: "1.0.1", wantErr: `the commit has version "1.0.0"`},
+		{name: "link to a tracked file", path: "tracked-link", version: "1.0.0"},
+		{name: "link to an untracked file", path: "untracked-link", version: "1.0.0", wantErr: "the commit does not have new"},
+		{name: "no file", path: "missing", version: "1.0.0", wantErr: "failed to resolve missing"},
+	}
+
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			err := NewOSGitCommitOperations().CheckCommittedVersion(t.Context(), tt.path, tt.version)
+			if (err != nil) != (tt.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error: got %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestTagManagerPlugin_ReleaseFileCalls(t *testing.T) {
+	var staged []string
+	var checked string
+	plugin := NewTagManagerWithOps(&Config{}, &MockGitTagOperations{}, &MockGitCommitOperations{
+		StageFilesFn: func(_ context.Context, files ...string) error {
+			staged = files
+			return nil
+		},
+		CheckCommittedVersionFn: func(_ context.Context, path, version string) error {
+			checked = path + " " + version
+			return nil
+		},
+	})
+
+	if err := plugin.StageFile("a/.version"); err != nil || !slices.Equal(staged, []string{"a/.version"}) {
+		t.Errorf("StageFile: got %v, %v", staged, err)
+	}
+	if err := plugin.CheckCommittedVersion("a/.version", semver.SemVersion{Major: 1}); err != nil || checked != "a/.version 1.0.0" {
+		t.Errorf("CheckCommittedVersion: got %q, %v", checked, err)
+	}
+	if err := (&MockGitCommitOperations{}).CheckCommittedVersion(t.Context(), "a", "1"); err != nil {
+		t.Errorf("mock default: got %v", err)
+	}
+}
+
+// initReleaseRepo makes a repository with .version and two symbolic links.
+func initReleaseRepo(t *testing.T, dir string) {
+	t.Helper()
+	for name, target := range map[string]string{"tracked-link": ".version", "untracked-link": "new"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("1.0.0\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	write(".version")
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", ".version"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init", "--no-verify"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write("new")
 }

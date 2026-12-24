@@ -1,6 +1,7 @@
 package bump
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -84,6 +85,9 @@ func TestCommitAndTagReleases(t *testing.T) {
 		silent      bool
 		prereleases bool
 		wantOutput  string
+		stageFails  string // file that git add refuses
+		unmergedErr string
+		stale       string // file without the release version in the commit
 	}{
 		{
 			name: "two modules", releases: two,
@@ -148,7 +152,45 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantErr:     "no tag for web/.version",
 			wantOutput:  "no tag of their own: web/.version",
 		},
-		{name: "pre-release", releases: []release{pre}, hidden: "api/.version"},
+		{name: "pre-release", releases: []release{pre}, hidden: "api/.version", wantOutput: noPrereleaseLine},
+		{name: "silent pre-release", releases: []release{pre}, silent: true},
+		{name: "pre-release and a module with an error", releases: []release{pre, two[1]}, hidden: "web/.version", wantErr: "no tag for web/.version"},
+		{
+			name: "git add refuses one file", releases: two, stageFails: "web/.version",
+			wantCommits: []string{"chore(release): api/v1.0.0"},
+			wantTags:    []string{"api/v1.0.0"},
+			wantErr:     "no tag for web/.version: is in submodule",
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{name: "git add refuses all files", releases: two[1:], stageFails: "web/.version", wantErr: "no tag for web/.version"},
+		{name: "unmerged path before the first add", releases: two, unmergedErr: "unmerged path x", wantErr: "unmerged path x"},
+		{
+			name: "commit without the version of one module", releases: two, stale: "web/.version",
+			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
+			wantTags:    []string{"api/v1.0.0"},
+			wantErr:     "no tag for web/.version: old version",
+		},
+		{
+			// The shared tag stays for the module that has the version.
+			name: "stale first module of a shared tag", prefix: "v", stale: "web/.version",
+			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantTags:    []string{"v1.0.0"},
+			wantErr:     "no tag for web/.version",
+		},
+		{
+			name: "stale second module of a shared tag", prefix: "v", stale: "web/.version",
+			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantTags:    []string{"v1.0.0"},
+			wantErr:     "no tag for web/.version",
+		},
+		{
+			name: "no file to stage and an ignored version file", releases: []release{{version: semver.SemVersion{Major: 1}, path: "api/.version"}},
+			ignored: "api/.version", stale: "api/.version",
+			wantCommits: []string{"chore(release): api/v1.0.0"},
+			wantTags:    []string{"api/v1.0.0"},
+		},
 		{
 			name: "pre-release with tags", releases: []release{pre}, prereleases: true,
 			wantCommits: []string{"chore(release): api/v1.0.0-rc.1"},
@@ -164,16 +206,33 @@ func TestCommitAndTagReleases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			prefix := tt.prefix
-			if prefix == "" {
-				prefix = "{module_path}/v"
-			}
+			prefix := cmp.Or(tt.prefix, "{module_path}/v")
 			rec := &releaseRecorder{}
 			registry, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{
 				Enabled: true, AutoCreate: !tt.disabled, Annotate: true, Prefix: prefix, TagPrereleases: tt.prereleases,
 			}, rec, tt.commitErr, tt.failTag, !tt.nothing)
 			commitOps.HidesChangesFn = func(_ context.Context, path string) bool { return path == tt.hidden }
 			commitOps.IgnoresFileFn = func(_ context.Context, path string) bool { return path == tt.ignored }
+			var added []string
+			commitOps.StageFilesFn = func(_ context.Context, files ...string) error {
+				added = append(added, files...)
+				if slices.Contains(files, tt.stageFails) {
+					return errors.New("is in submodule")
+				}
+				return nil
+			}
+			commitOps.GetModifiedFilesFn = func(context.Context) ([]string, error) {
+				if tt.unmergedErr != "" {
+					return nil, errors.New(tt.unmergedErr)
+				}
+				return nil, nil
+			}
+			commitOps.CheckCommittedVersionFn = func(_ context.Context, path, _ string) error {
+				if path == tt.stale {
+					return errors.New("old version")
+				}
+				return nil
+			}
 
 			var err error
 			output, captureErr := testutils.CaptureStdout(func() {
@@ -189,18 +248,39 @@ func TestCommitAndTagReleases(t *testing.T) {
 			if !slices.Equal(rec.commits, tt.wantCommits) {
 				t.Errorf("commits: got %v, want %v", rec.commits, tt.wantCommits)
 			}
+			assertNoAddBeforeUnmerged(t, tt.unmergedErr, added)
 			if !slices.Equal(rec.tags, tt.wantTags) {
 				t.Errorf("tags: got %v, want %v", rec.tags, tt.wantTags)
 			}
-			if !strings.Contains(output, tt.wantOutput) {
-				t.Errorf("output: got %q, want %q", output, tt.wantOutput)
-			}
+			assertReleaseText(t, output, tt.wantOutput)
 			wantWarning := tt.failed != nil && tt.wantCommits != nil || strings.Contains(tt.wantOutput, "no tag of their own")
 			assertReleaseOutput(t, output, wantWarning, tt.wantCommits != nil && !tt.silent, tt.silent)
 			if got := plugin.GetConfig().Prefix; got != prefix {
 				t.Errorf("prefix: got %q, want %q", got, prefix)
 			}
 		})
+	}
+}
+
+const noPrereleaseLine = "No commit and no tag for a pre-release"
+
+// git add marks a conflict as resolved, so none can run before the check.
+func assertNoAddBeforeUnmerged(t *testing.T, unmergedErr string, added []string) {
+	t.Helper()
+	if unmergedErr != "" && added != nil {
+		t.Errorf("got git add of %v before the unmerged check", added)
+	}
+}
+
+// assertReleaseText checks the wanted text. Only a row that wants the
+// pre-release line can have it.
+func assertReleaseText(t *testing.T, output, want string) {
+	t.Helper()
+	if got := strings.Contains(output, noPrereleaseLine); got != (want == noPrereleaseLine) {
+		t.Errorf("pre-release line shown: got %v, output %q", got, output)
+	}
+	if !strings.Contains(output, want) {
+		t.Errorf("output: got %q, want %q", output, want)
 	}
 }
 

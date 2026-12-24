@@ -279,6 +279,42 @@ func (g *OSGitCommitOperations) IgnoresFile(ctx context.Context, path string) bo
 	return g.execCommandContext(ctx, "git", "check-ignore", "-q", "--", path).Run() == nil
 }
 
+// CheckCommittedVersion reports an error when HEAD does not have version in the
+// file at path. git commits a symbolic link and not its target, so the check
+// reads the target.
+func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
+	rel, err := resolvedRelPath(path)
+	if err != nil {
+		return fmt.Errorf("failed to resolve %s: %w", path, err)
+	}
+	cmd := g.execCommandContext(ctx, "git", "show", "HEAD:./"+filepath.ToSlash(rel))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the commit does not have %s: %s: %w", rel, strings.TrimSpace(stderr.String()), err)
+	}
+	if got := strings.TrimSpace(string(out)); got != version {
+		return fmt.Errorf("the commit has version %q in %s, not %q", got, rel, version)
+	}
+	return nil
+}
+
+// resolvedRelPath returns the target of path, relative to the working directory.
+func resolvedRelPath(path string) (string, error) {
+	var resolved [2]string
+	for i, p := range []string{".", path} {
+		abs, err := filepath.Abs(p)
+		if err == nil {
+			resolved[i], err = filepath.EvalSymlinks(abs)
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return filepath.Rel(resolved[0], resolved[1])
+}
+
 func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
 	if len(files) == 0 {
 		return nil

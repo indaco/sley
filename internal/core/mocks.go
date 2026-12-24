@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -489,6 +490,9 @@ type MockGitCommitOperations struct {
 	StagedFiles      []string
 	CommitMessages   []string
 	GetModifiedCalls int
+
+	// StaleFiles are the files without the release version in the commit.
+	StaleFiles []string
 }
 
 // NewMockGitCommitOperations creates a new MockGitCommitOperations.
@@ -539,6 +543,15 @@ func (m *MockGitCommitOperations) IgnoresFile(ctx context.Context, path string) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Contains(m.IgnoredFiles, path)
+}
+
+func (m *MockGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.Contains(m.StaleFiles, path) {
+		return fmt.Errorf("the commit does not have version %q in %s", version, path)
+	}
+	return nil
 }
 
 func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {
