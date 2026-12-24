@@ -141,6 +141,8 @@ type GitCommitOperations interface {
 	Commit(ctx context.Context, message string) error
 	// GetModifiedFiles returns the pathspecs of the uncommitted changes, for git add.
 	GetModifiedFiles(ctx context.Context) ([]string, error)
+	// HasStagedChanges reports whether the index differs from HEAD.
+	HasStagedChanges(ctx context.Context) (bool, error)
 }
 
 // GitCommitReader reads git commit information.

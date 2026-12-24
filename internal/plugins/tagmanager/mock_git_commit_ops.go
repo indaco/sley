@@ -11,6 +11,8 @@ type MockGitCommitOperations struct {
 	StageFilesFn       func(ctx context.Context, files ...string) error
 	CommitFn           func(ctx context.Context, message string) error
 	GetModifiedFilesFn func(ctx context.Context) ([]string, error)
+	// HasStagedChangesFn unset means that changes are staged.
+	HasStagedChangesFn func(ctx context.Context) (bool, error)
 }
 
 // Verify MockGitCommitOperations implements core.GitCommitOperations.
@@ -38,4 +40,12 @@ func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]strin
 		return m.GetModifiedFilesFn(ctx)
 	}
 	return []string{}, nil
+}
+
+// HasStagedChanges implements core.GitCommitOperations.
+func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {
+	if m.HasStagedChangesFn != nil {
+		return m.HasStagedChangesFn(ctx)
+	}
+	return true, nil
 }

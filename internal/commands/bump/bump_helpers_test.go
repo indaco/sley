@@ -30,17 +30,22 @@ type mockTagManager struct {
 	autoCreateEnabled bool
 }
 
-func (m *mockTagManager) Name() string                                        { return "mock-tag-manager" }
-func (m *mockTagManager) Description() string                                 { return "mock tag manager" }
-func (m *mockTagManager) Version() string                                     { return "1.0.0" }
-func (m *mockTagManager) ValidateTagAvailable(v semver.SemVersion) error      { return m.validateErr }
-func (m *mockTagManager) CreateTag(v semver.SemVersion, msg string) error     { return m.createErr }
-func (m *mockTagManager) FormatTagName(v semver.SemVersion) string            { return "v" + v.String() }
-func (m *mockTagManager) TagExists(v semver.SemVersion) (bool, error)         { return false, nil }
-func (m *mockTagManager) GetLatestTag() (semver.SemVersion, error)            { return semver.SemVersion{}, nil }
-func (m *mockTagManager) IsAutoCreateEnabled() bool                           { return m.autoCreateEnabled }
-func (m *mockTagManager) GetConfig() *tagmanager.Config                       { return tagmanager.DefaultConfig() }
-func (m *mockTagManager) CommitChanges(_ semver.SemVersion, _ []string) error { return nil }
+func (m *mockTagManager) Name() string                                    { return "mock-tag-manager" }
+func (m *mockTagManager) Description() string                             { return "mock tag manager" }
+func (m *mockTagManager) Version() string                                 { return "1.0.0" }
+func (m *mockTagManager) ValidateTagAvailable(v semver.SemVersion) error  { return m.validateErr }
+func (m *mockTagManager) CreateTag(v semver.SemVersion, msg string) error { return m.createErr }
+func (m *mockTagManager) FormatTagName(v semver.SemVersion) string        { return "v" + v.String() }
+func (m *mockTagManager) TagExists(v semver.SemVersion) (bool, error)     { return false, nil }
+func (m *mockTagManager) GetLatestTag() (semver.SemVersion, error)        { return semver.SemVersion{}, nil }
+func (m *mockTagManager) IsAutoCreateEnabled() bool                       { return m.autoCreateEnabled }
+func (m *mockTagManager) GetConfig() *tagmanager.Config                   { return tagmanager.DefaultConfig() }
+func (m *mockTagManager) TemplateData(v semver.SemVersion) tagmanager.TemplateData {
+	return tagmanager.NewTemplateData(v, "v", "")
+}
+func (m *mockTagManager) CommitChanges(_ []tagmanager.TemplateData, _ []string) (bool, error) {
+	return true, nil
+}
 
 // mockVersionValidator implements versionvalidator.VersionValidator for testing
 type mockVersionValidator struct {

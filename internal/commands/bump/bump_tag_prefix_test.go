@@ -84,7 +84,8 @@ func TestApplyModuleTagPrefix_ResolvesModule(t *testing.T) {
 				},
 			})
 			commitMessage := func() string {
-				if err := plugin.CommitChanges(semver.SemVersion{Major: 1}, nil); err != nil {
+				releases := []tagmanager.TemplateData{plugin.TemplateData(semver.SemVersion{Major: 1})}
+				if _, err := plugin.CommitChanges(releases, nil); err != nil {
 					t.Fatalf("CommitChanges: %v", err)
 				}
 				return message

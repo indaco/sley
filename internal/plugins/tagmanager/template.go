@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,32 @@ func NewTemplateData(version semver.SemVersion, prefix, modulePath string, opts 
 		Patch:      fmt.Sprintf("%d", version.Patch),
 		PreRelease: version.PreRelease,
 		Build:      version.Build,
+	}
+}
+
+// JoinTemplateData merges the values of all releases of one commit. Each field
+// has the distinct non-empty values in release order.
+func JoinTemplateData(releases []TemplateData) TemplateData {
+	join := func(field func(*TemplateData) string) string {
+		var values []string
+		for i := range releases {
+			if v := field(&releases[i]); v != "" && !slices.Contains(values, v) {
+				values = append(values, v)
+			}
+		}
+		return strings.Join(values, ", ")
+	}
+	return TemplateData{
+		Version:    join(func(d *TemplateData) string { return d.Version }),
+		Tag:        join(func(d *TemplateData) string { return d.Tag }),
+		Prefix:     join(func(d *TemplateData) string { return d.Prefix }),
+		ModulePath: join(func(d *TemplateData) string { return d.ModulePath }),
+		Date:       join(func(d *TemplateData) string { return d.Date }),
+		Major:      join(func(d *TemplateData) string { return d.Major }),
+		Minor:      join(func(d *TemplateData) string { return d.Minor }),
+		Patch:      join(func(d *TemplateData) string { return d.Patch }),
+		PreRelease: join(func(d *TemplateData) string { return d.PreRelease }),
+		Build:      join(func(d *TemplateData) string { return d.Build }),
 	}
 }
 

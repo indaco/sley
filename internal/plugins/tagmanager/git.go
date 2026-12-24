@@ -233,6 +233,25 @@ func NewOSGitCommitOperations() *OSGitCommitOperations {
 // Verify OSGitCommitOperations implements core.GitCommitOperations.
 var _ core.GitCommitOperations = (*OSGitCommitOperations)(nil)
 
+func (g *OSGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {
+	cmd := g.execCommandContext(ctx, "git", "diff", "--cached", "--quiet")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err == nil {
+		return false, nil
+	}
+	// Exit status 1 means that there is a difference.
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
+		return true, nil
+	}
+	if stderrMsg := strings.TrimSpace(stderr.String()); stderrMsg != "" {
+		return false, fmt.Errorf("%s: %w", stderrMsg, err)
+	}
+	return false, fmt.Errorf("git diff failed: %w", err)
+}
+
 func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
 	if len(files) == 0 {
 		return nil
@@ -254,11 +273,16 @@ func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string)
 
 func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) error {
 	cmd := g.execCommandContext(ctx, "git", "commit", "-m", message)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
+		if stderrMsg == "" {
+			// git reports some refusals on stdout only.
+			stderrMsg = strings.TrimSpace(stdout.String())
+		}
 		if stderrMsg != "" {
 			return fmt.Errorf("%s: %w", stderrMsg, err)
 		}

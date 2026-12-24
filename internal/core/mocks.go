@@ -476,9 +476,11 @@ type MockGitCommitOperations struct {
 	StageFilesErr  error
 	CommitErr      error
 	GetModifiedErr error
+	HasStagedErr   error
 
 	// Response values
 	ModifiedFiles []string
+	NothingStaged bool
 
 	// Call tracking
 	StagedFiles      []string
@@ -522,6 +524,15 @@ func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]strin
 		return nil, m.GetModifiedErr
 	}
 	return m.ModifiedFiles, nil
+}
+
+func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.HasStagedErr != nil {
+		return false, m.HasStagedErr
+	}
+	return !m.NothingStaged, nil
 }
 
 // MockGitCommitReader is a mock git commit reader for testing.

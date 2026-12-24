@@ -35,8 +35,13 @@ type TagManager interface {
 	// GetConfig returns the plugin configuration.
 	GetConfig() *Config
 
-	// CommitChanges stages modified files and creates a commit before tagging.
-	CommitChanges(version semver.SemVersion, extraFiles []string) error
+	// TemplateData returns the placeholder values of a release, with the
+	// current prefix and module path.
+	TemplateData(version semver.SemVersion) TemplateData
+
+	// CommitChanges stages modified files and makes one commit for all releases.
+	// It reports false when there is nothing to commit.
+	CommitChanges(releases []TemplateData, extraFiles []string) (bool, error)
 }
 
 // Config holds configuration for the tag manager plugin.
@@ -277,10 +282,15 @@ func (p *TagManagerPlugin) IsAutoCreateEnabled() bool {
 	return p.config.Enabled && p.config.AutoCreate
 }
 
-// CommitChanges stages modified files and creates a commit before tagging.
+// TemplateData returns the placeholder values of a release.
+func (p *TagManagerPlugin) TemplateData(version semver.SemVersion) TemplateData {
+	return NewTemplateData(version, p.config.Prefix, p.modulePath)
+}
+
+// CommitChanges stages modified files and makes one commit for all releases.
 // It detects modified files via git status plus any explicitly provided extraFiles,
 // then commits with a message formatted from the CommitMessageTemplate.
-func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles []string) error {
+func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, extraFiles []string) (bool, error) {
 	var filesToStage []string
 
 	// Start with explicitly provided files (e.g., the .version file path)
@@ -290,20 +300,26 @@ func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles [
 	ctx := context.TODO()
 	modified, err := p.commitOps.GetModifiedFiles(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to detect modified files: %w", err)
+		return false, fmt.Errorf("failed to detect modified files: %w", err)
 	}
 	filesToStage = append(filesToStage, modified...)
 
 	// Deduplicate files
 	filesToStage = deduplicateStrings(filesToStage)
 
-	if len(filesToStage) == 0 {
-		return nil
+	if len(filesToStage) > 0 {
+		if err := p.commitOps.StageFiles(ctx, filesToStage...); err != nil {
+			return false, fmt.Errorf("failed to stage files: %w", err)
+		}
 	}
 
-	// Stage files
-	if err := p.commitOps.StageFiles(ctx, filesToStage...); err != nil {
-		return fmt.Errorf("failed to stage files: %w", err)
+	// The file list cannot tell this: it leaves out fully staged files.
+	staged, err := p.commitOps.HasStagedChanges(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check staged changes: %w", err)
+	}
+	if !staged {
+		return false, nil
 	}
 
 	// Format commit message using template
@@ -311,15 +327,15 @@ func (p *TagManagerPlugin) CommitChanges(version semver.SemVersion, extraFiles [
 	if template == "" {
 		template = "chore(release): {tag}"
 	}
-	data := NewTemplateData(version, p.config.Prefix, p.modulePath)
+	data := JoinTemplateData(releases)
 	message := FormatMessage(template, data)
 
 	// Create commit
 	if err := p.commitOps.Commit(ctx, message); err != nil {
-		return fmt.Errorf("failed to commit: %w", err)
+		return false, fmt.Errorf("failed to commit: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
 // deduplicateStrings removes duplicate strings while preserving order.

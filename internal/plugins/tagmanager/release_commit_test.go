@@ -1,0 +1,167 @@
+package tagmanager
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/indaco/sley/internal/semver"
+)
+
+func TestJoinTemplateData(t *testing.T) {
+	api := TemplateData{Version: "1.0.6", Tag: "api/v1.0.6", Prefix: "api/v", ModulePath: "api", Date: "2026-01-02", Major: "1", Minor: "0", Patch: "6", PreRelease: "rc.1", Build: "b1"}
+	web := TemplateData{Version: "2.0.6", Tag: "web/v2.0.6", Prefix: "web/v", ModulePath: "web", Date: "2026-01-02", Major: "2", Minor: "0", Patch: "6", PreRelease: "rc.1", Build: "b2"}
+	root := TemplateData{Version: "1.0.6", Tag: "v1.0.6"}
+	both := TemplateData{Version: "1.0.6, 2.0.6", Tag: "api/v1.0.6, web/v2.0.6", Prefix: "api/v, web/v", ModulePath: "api, web", Date: "2026-01-02", Major: "1, 2", Minor: "0", Patch: "6", PreRelease: "rc.1", Build: "b1, b2"}
+
+	tests := []struct {
+		name     string
+		releases []TemplateData
+		want     TemplateData
+	}{
+		{"no release", nil, TemplateData{}},
+		{"one release", []TemplateData{api}, api},
+		{"two releases", []TemplateData{api, web}, both},
+		{"equal values that are not adjacent", []TemplateData{api, web, api}, both},
+		{"empty prefix and module path", []TemplateData{root, {Version: "1.0.6", Tag: "1.0.6"}}, TemplateData{Version: "1.0.6", Tag: "v1.0.6, 1.0.6"}},
+		{"empty value is not joined", []TemplateData{root, api}, TemplateData{Version: "1.0.6", Tag: "v1.0.6, api/v1.0.6", Prefix: "api/v", ModulePath: "api", Date: "2026-01-02", Major: "1", Minor: "0", Patch: "6", PreRelease: "rc.1", Build: "b1"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := JoinTemplateData(tt.releases); got != tt.want {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
+	releases := []TemplateData{
+		NewTemplateData(semver.SemVersion{Major: 1, Patch: 6}, "api/v", "api"),
+		NewTemplateData(semver.SemVersion{Major: 2, Patch: 6}, "web/v", "web"),
+	}
+	checkErr := errors.New("index is broken")
+
+	tests := []struct {
+		name          string
+		template      string
+		modified      []string
+		extra         []string
+		nothingStaged bool
+		checkErr      error
+		wantStaged    []string
+		wantMessage   string // empty: no commit
+	}{
+		{
+			name: "default template", modified: []string{"web/.version", "api/.version"}, extra: []string{"api/.version", "web/.version"},
+			wantStaged: []string{"api/.version", "web/.version"}, wantMessage: "chore(release): api/v1.0.6, web/v2.0.6",
+		},
+		{
+			name: "custom template", template: "release {module_path} {version}", extra: []string{"api/.version"},
+			wantStaged: []string{"api/.version"}, wantMessage: "release api, web 1.0.6, 2.0.6",
+		},
+		{name: "files are fully staged", wantMessage: "chore(release): api/v1.0.6, web/v2.0.6"},
+		{name: "nothing staged", extra: []string{"api/.version"}, nothingStaged: true, wantStaged: []string{"api/.version"}},
+		{name: "staged check fails", checkErr: checkErr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var staged []string
+			var message string
+			plugin := NewTagManagerWithOps(&Config{CommitMessageTemplate: tt.template}, &MockGitTagOperations{}, &MockGitCommitOperations{
+				GetModifiedFilesFn: func(context.Context) ([]string, error) { return tt.modified, nil },
+				StageFilesFn: func(_ context.Context, files ...string) error {
+					staged = append(staged, files...)
+					return nil
+				},
+				HasStagedChangesFn: func(context.Context) (bool, error) { return !tt.nothingStaged, tt.checkErr },
+				CommitFn: func(_ context.Context, msg string) error {
+					message = msg
+					return nil
+				},
+			})
+
+			committed, err := plugin.CommitChanges(releases, tt.extra)
+
+			if !errors.Is(err, tt.checkErr) {
+				t.Errorf("error: got %v, want %v", err, tt.checkErr)
+			}
+			if committed != (tt.wantMessage != "") {
+				t.Errorf("committed: got %v, want %v", committed, tt.wantMessage != "")
+			}
+			if message != tt.wantMessage {
+				t.Errorf("message: got %q, want %q", message, tt.wantMessage)
+			}
+			slices.Sort(staged)
+			if !slices.Equal(staged, tt.wantStaged) {
+				t.Errorf("staged: got %v, want %v", staged, tt.wantStaged)
+			}
+		})
+	}
+}
+
+func TestOSGitCommitOperations_HasStagedChanges(t *testing.T) {
+	tests := []struct {
+		name    string
+		script  string
+		want    bool
+		wantErr string
+	}{
+		{name: "nothing staged", script: "exit 0"},
+		{name: "staged changes", script: "exit 1", want: true},
+		{name: "git fails", script: "echo 'fatal: bad index' >&2; exit 128", wantErr: "fatal: bad index"},
+		{name: "git fails without output", script: "exit 2", wantErr: "git diff failed"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotArgs []string
+			ops := createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				gotArgs = args
+				return exec.CommandContext(ctx, "sh", "-c", tt.script)
+			})
+
+			got, err := ops.HasStagedChanges(t.Context())
+
+			if got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+			if (err != nil) != (tt.wantErr != "") || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Errorf("error: got %v, want %q", err, tt.wantErr)
+			}
+			if want := []string{"diff", "--cached", "--quiet"}; !slices.Equal(gotArgs, want) {
+				t.Errorf("args: got %v, want %v", gotArgs, want)
+			}
+		})
+	}
+}
+
+func TestOSGitCommitOperations_Commit_ErrorOutput(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"stderr", "echo out; echo err >&2; exit 1", "err: exit status 1"},
+		{"stdout only", "echo 'nothing to commit'; exit 1", "nothing to commit: exit status 1"},
+		{"no output", "exit 1", "git commit failed: exit status 1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ops := createTestGitCommitOps(func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				return exec.CommandContext(ctx, "sh", "-c", tt.script)
+			})
+
+			err := ops.Commit(t.Context(), "msg")
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
