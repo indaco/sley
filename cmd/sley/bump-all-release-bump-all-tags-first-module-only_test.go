@@ -164,3 +164,45 @@ func TestRegression_BumpAllRelease_NothingToCommit(t *testing.T) {
 		t.Errorf("tags on HEAD: got %q, want %q", got, want)
 	}
 }
+
+// git refuses a partial commit during a merge. The release commit must end the
+// merge and get all tags.
+func TestRegression_BumpAllRelease_MergeInProgress(t *testing.T) {
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{
+		".sley.yaml": "plugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    prefix: \"{module_path}/v\"\n" +
+			"workspace:\n  discovery:\n    enabled: true\n  versioning: independent\n",
+		"api/.version":   "1.0.0\n",
+		"api/.sley.yaml": "path: .version\n",
+		"web/.version":   "2.0.0\n",
+		"web/.sley.yaml": "path: .version\n",
+	})
+	commitFile := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+		gitOutput(t, dir, "add", "--", name)
+		gitOutput(t, dir, "commit", "-qm", "add "+name)
+	}
+	gitOutput(t, dir, "checkout", "-qb", "other")
+	commitFile("theirs")
+	gitOutput(t, dir, "checkout", "-q", "-")
+	commitFile("ours")
+	gitOutput(t, dir, "merge", "--no-commit", "--no-ff", "other")
+	parents := gitOutput(t, dir, "rev-parse", "HEAD", "other")
+
+	out, err := runSley(t, dir, "bump", "patch", "--all")
+	if err != nil {
+		t.Fatalf("bump failed: %v, output: %s", err, out)
+	}
+	for _, check := range []struct{ what, got, want string }{
+		{"parents of HEAD", gitOutput(t, dir, "rev-parse", "HEAD^1", "HEAD^2"), parents},
+		{"tags on HEAD", gitOutput(t, dir, "tag", "--points-at", "HEAD"), "api/v1.0.1\nweb/v2.0.1"},
+		{"status", gitOutput(t, dir, "status", "--porcelain"), ""},
+	} {
+		if check.got != check.want {
+			t.Errorf("%s: got %q, want %q", check.what, check.got, check.want)
+		}
+	}
+}
