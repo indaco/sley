@@ -142,8 +142,8 @@ type GitCommitOperations interface {
 	// StageFiles stages the specified files for commit (git add).
 	StageFiles(ctx context.Context, files ...string) error
 
-	// StageFile stages one release file, and the target of it when the file is
-	// a symbolic link.
+	// StageFile stages one release file and, when it is a symbolic link, each
+	// file that it leads to. It stages none when git refuses one.
 	StageFile(ctx context.Context, path string) error
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error
@@ -162,7 +162,8 @@ type GitCommitOperations interface {
 
 	// CheckCommittedVersion reports an error when HEAD does not have version in
 	// the file at path or, for a symbolic link, in its target. The error is
-	// ErrNotInCommit when HEAD has no such file.
+	// ErrNotInCommit when HEAD has no version of the file: no target, and no
+	// old file or old link at the name of a link.
 	CheckCommittedVersion(ctx context.Context, path, version string) error
 }
 

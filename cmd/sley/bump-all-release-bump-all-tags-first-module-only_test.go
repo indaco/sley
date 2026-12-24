@@ -1308,3 +1308,93 @@ func TestRegression_BumpAllRelease_PrereleaseIgnoredWithoutTag(t *testing.T) {
 		})
 	}
 }
+
+func sharedTagFiles() map[string]string {
+	files := releaseWorkspaceFiles()
+	files[".sley.yaml"] = strings.NewReplacer("{module_path}/v", "v", "independent", "coordinated").Replace(releaseWorkspaceCfg)
+	files["web/.version"] = "1.0.0\n"
+	return files
+}
+
+func assertNoSharedTag(t *testing.T, dir, out string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("got exit 0, want an error, output: %s", out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "" {
+		t.Errorf("tags: got %q, want none, output: %s", got, out)
+	}
+}
+
+// HEAD keeps the old link when git add refuses the target of the new one.
+func TestRegression_BumpAllRelease_LinkRepointed(t *testing.T) {
+	for _, kind := range []string{"in a submodule", "outside the repository"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			files := sharedTagFiles()
+			delete(files, "web/.version")
+			files["web/real"] = "1.0.0\n"
+			initTagPrefixRepo(t, dir, files)
+			if err := os.Symlink("real", filepath.Join(dir, "web", ".version")); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			gitOutput(t, dir, "add", "-A")
+			gitOutput(t, dir, "commit", "-qm", "link")
+			linkToRefusedFile(t, dir, "web/.version", kind, "1.0.0")
+			if kind == "in a submodule" {
+				gitOutput(t, dir, "commit", "-qm", "submodule", "--", ".gitmodules", "lib")
+			}
+
+			out, err := runSley(t, dir, "bump", "patch", "--all")
+			assertNoSharedTag(t, dir, out, err)
+		})
+	}
+}
+
+// git refuses the link in the submodule, and HEAD keeps the old file.
+func TestRegression_BumpAllRelease_RefusedMiddleLink(t *testing.T) {
+	dir := t.TempDir()
+	files := sharedTagFiles()
+	files["VERSION"] = "1.0.0\n"
+	initTagPrefixRepo(t, dir, files)
+	addSubmoduleLink(t, dir, "cur")
+	link := filepath.Join(dir, "web", ".version")
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if err := os.Symlink("../lib/cur", link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	out, err := runSley(t, dir, "bump", "patch", "--all")
+	assertNoSharedTag(t, dir, out, err)
+}
+
+// A release that git add refuses must leave nothing in the index.
+func TestRegression_BumpAllRelease_RefusedLinkLeavesIndex(t *testing.T) {
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, "VERSION": "1.0.0\n"})
+	addSubmoduleLink(t, dir, ".version")
+	base := gitOutput(t, dir, "rev-parse", "HEAD")
+
+	out, err := runSley(t, dir, "bump", "patch", "--path", "lib/.version")
+	assertNoRelease(t, dir, base, out, err)
+	if got := gitOutput(t, dir, "diff", "--cached", "--name-only"); got != "" {
+		t.Errorf("index: got %q, want it empty, output: %s", got, out)
+	}
+}
+
+// addSubmoduleLink adds the submodule lib with a link to VERSION of dir.
+func addSubmoduleLink(t *testing.T, dir, name string) {
+	t.Helper()
+	lib := t.TempDir()
+	initTagPrefixRepo(t, lib, map[string]string{"keep": "\n"})
+	if err := os.Symlink("../VERSION", filepath.Join(lib, name)); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	gitOutput(t, lib, "add", "-A")
+	gitOutput(t, lib, "commit", "-qm", "link")
+	gitOutput(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+	gitOutput(t, dir, "commit", "-qm", "submodule")
+}

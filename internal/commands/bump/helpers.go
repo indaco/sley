@@ -317,7 +317,7 @@ func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagm
 
 // checkReleaseCommit reports a commit without the version of the release.
 func checkReleaseCommit(tm tagmanager.TagManager, r *release) error {
-	// bump auto gives no file to stage and can tag an ignored version file.
+	// bump auto gives no file for an ignored version file, and can tag it.
 	if r.path == "" || (r.file == "" && tm.IgnoresFile(r.path)) {
 		return nil
 	}
@@ -432,7 +432,7 @@ func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []rel
 		r := &sel.untagged[i]
 		if r.file != "" {
 			if reason := leftOut(tm, r.file); reason != "" {
-				sel.skipped = append(sel.skipped, fmt.Sprintf("%q is not in the release commit: %s", r.file, reason))
+				sel.skipped = append(sel.skipped, fmt.Sprintf("The new version of %q is not in the release commit: %s", r.file, reason))
 			}
 		}
 		if err := add(r); err != nil {
@@ -447,7 +447,7 @@ func leftOut(tm tagmanager.TagManager, file string) string {
 	case tm.HidesChanges(file):
 		return "git ignores changes to it"
 	case tm.IgnoresFile(file):
-		return "git ignores this file"
+		return "git ignores this file or its link target"
 	}
 	return ""
 }

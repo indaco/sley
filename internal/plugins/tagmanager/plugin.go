@@ -47,11 +47,13 @@ type TagManager interface {
 	// out of a commit.
 	IgnoresFile(path string) bool
 
-	// StageFile adds one release file, and its link target, to the next commit.
+	// StageFile adds one release file, and the files that it links to, to the
+	// next commit.
 	StageFile(path string) error
 
 	// CheckCommittedVersion reports an error when HEAD does not have version in
-	// the file at path. The error is core.ErrNotInCommit when HEAD has no file.
+	// the file at path. The error is core.ErrNotInCommit when HEAD has no version
+	// of the file.
 	CheckCommittedVersion(path string, version semver.SemVersion) error
 
 	// CheckUnmerged returns an error when the index has an unmerged path.
@@ -324,7 +326,8 @@ func (p *TagManagerPlugin) HidesChanges(path string) bool {
 	return p.hidden[path]
 }
 
-// StageFile adds one release file, and its link target, to the next commit.
+// StageFile adds one release file, and the files that it links to, to the next
+// commit.
 func (p *TagManagerPlugin) StageFile(path string) error {
 	return p.commitOps.StageFile(context.TODO(), path)
 }

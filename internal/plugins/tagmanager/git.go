@@ -303,42 +303,58 @@ func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path,
 	if err != nil {
 		return fmt.Errorf("%q: %w", path, err)
 	}
+	// git add can refuse a file, so HEAD can still have what was there before.
+	for _, link := range files[:len(files)-1] {
+		if link.name == "" {
+			continue
+		}
+		if err := g.checkCommittedLink(ctx, link, version); err != nil {
+			return err
+		}
+	}
 	file := files[len(files)-1]
 	if file.name == "" {
-		return g.checkReplacedFile(ctx, files, file.arg, version)
+		return fmt.Errorf("%q: %w", file.arg, core.ErrNotInCommit)
 	}
 	out, err := g.committedContent(ctx, file.name)
 	switch {
 	case err != nil && !file.tracked:
-		return g.checkReplacedFile(ctx, files, file.name, version)
+		return fmt.Errorf("%q: %w", file.name, core.ErrNotInCommit)
 	case err != nil:
 		return fmt.Errorf("failed to read %q from the commit: %w", file.name, err)
 	}
 	return checkVersion(out, file.name, version)
 }
 
-// checkReplacedFile is for a target that HEAD does not have. HEAD can still have
-// a normal file where the work tree now has a link, with an old version.
-func (g *OSGitCommitOperations) checkReplacedFile(ctx context.Context, files []repoFile, target, version string) error {
-	for _, link := range files[:len(files)-1] {
-		if link.name == "" {
-			continue
-		}
-		entry, err := g.execCommandContext(ctx, "git", "ls-tree", "-z", "--full-tree", "HEAD", "--", link.name).Output()
+// checkCommittedLink reports an error when HEAD has an old entry at the name of
+// link: another link, or a normal file with another version.
+func (g *OSGitCommitOperations) checkCommittedLink(ctx context.Context, link repoFile, version string) error {
+	entry, err := g.execCommandContext(ctx, "git", "ls-tree", "-z", "--full-tree", "HEAD", "--", link.name).Output()
+	if err != nil {
+		return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
+	}
+	switch {
+	case bytes.HasPrefix(entry, []byte("120000")):
+		old, err := g.execCommandContext(ctx, "git", "cat-file", "blob", "HEAD:"+link.name).Output()
 		if err != nil {
 			return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
 		}
-		// The mode of a normal file starts with "100", the mode of a link does not.
-		if !bytes.HasPrefix(entry, []byte("100")) {
-			continue
+		now, err := os.Readlink(link.arg)
+		if err != nil {
+			return fmt.Errorf("failed to read the link %q: %w", link.name, err)
 		}
+		if string(old) != filepath.ToSlash(now) {
+			return fmt.Errorf("the commit has another link in %q", link.name)
+		}
+	// The mode of a normal file starts with "100".
+	case bytes.HasPrefix(entry, []byte("100")):
 		out, err := g.committedContent(ctx, link.name)
 		if err != nil {
 			return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
 		}
 		return checkVersion(out, link.name, version)
 	}
-	return fmt.Errorf("%q: %w", target, core.ErrNotInCommit)
+	return nil
 }
 
 func checkVersion(out []byte, name, version string) error {
@@ -381,19 +397,17 @@ func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string)
 }
 
 // StageFile adds the file at path, and the files that it leads to when path is a
-// link. The target goes first: when git refuses it, no link goes in. One git add
-// for all of them can stage a link and then report the refusal.
+// link. One git add takes all of them: when git refuses one, it stages none.
 func (g *OSGitCommitOperations) StageFile(ctx context.Context, path string) error {
 	files, err := g.repoFiles(ctx, path)
 	if err != nil {
 		return err
 	}
-	for _, f := range slices.Backward(files) {
-		if err := g.StageFiles(ctx, f.pathspec()); err != nil {
-			return err
-		}
+	pathspecs := make([]string, len(files))
+	for i, f := range files {
+		pathspecs[i] = f.pathspec()
 	}
-	return nil
+	return g.StageFiles(ctx, pathspecs...)
 }
 
 func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) error {
