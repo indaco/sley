@@ -127,6 +127,10 @@ func TestOSGitCommitOperations_CheckCommittedVersion_Absence(t *testing.T) {
 			if got := errors.Is(err, core.ErrNotInCommit); got != tt.absent {
 				t.Errorf("not in the commit: got %v, want %v, error %v", got, tt.absent, err)
 			}
+			// A file outside of the repository has no name there.
+			if tt.absent && !strings.Contains(err.Error(), filepath.Base(tt.file)) {
+				t.Errorf("error: got %v, want the file in it", err)
+			}
 		})
 	}
 }
@@ -431,5 +435,142 @@ func TestOSGitCommitOperations_IgnoresFile_PatternCharacters(t *testing.T) {
 
 	if !NewOSGitCommitOperations().IgnoresFile(t.Context(), "[x]/.version") {
 		t.Error("got not ignored, want ignored")
+	}
+}
+
+// git stages the link and stops with exit 1 when add.ignoreErrors is on.
+func TestOSGitCommitOperations_StageFile_RefusedTarget(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, args := range [][]string{{"init", "-q"}, {"config", "add.ignoreErrors", "true"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	for name, content := range map[string]string{"real": "1.0.1\n"} {
+		if err := os.WriteFile(name, []byte(content), 0o000); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	if _, err := os.ReadFile("real"); err == nil {
+		t.Skip("this user can read a file without permissions")
+	}
+	if err := os.Symlink("real", "link"); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if err := NewOSGitCommitOperations().StageFile(t.Context(), "link"); err == nil {
+		t.Error("got no error")
+	}
+	out, err := exec.Command("git", "ls-files").Output()
+	if err != nil || len(out) != 0 {
+		t.Errorf("index: got %q, %v, want it empty", out, err)
+	}
+}
+
+// HEAD has a normal file or a link where the work tree now has a new link.
+func TestOSGitCommitOperations_CheckCommittedVersion_ReplacedFile(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "v")
+	if err := os.WriteFile(outside, []byte("1.0.1\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	tests := []struct {
+		name    string
+		fail    string // the git command that fails
+		wantErr string
+		absent  bool
+	}{
+		{name: "file", wantErr: `the commit has version "1.0.0" in "file", not "1.0.1"`},
+		{name: "link", absent: true},
+		// The link in the middle is outside of the repository.
+		{name: "chain", absent: true},
+		{name: "untracked target", wantErr: `the commit has version "1.0.0" in "untracked target"`},
+		{name: "list error", fail: "ls-tree", wantErr: `failed to read "file" from the commit`},
+		{name: "read error", fail: "cat-file", wantErr: `failed to read "file" from the commit`},
+	}
+
+	run, write := gitRepo(t)
+	write("file", "1.0.0\n")
+	write("untracked target", "1.0.0\n")
+	for name, target := range map[string]string{"link": outside, "chain": filepath.Join(filepath.Dir(outside), "back")} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(filepath.Dir(outside), "back")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	run("add", "-A")
+	run("commit", "-qm", "init", "--no-verify")
+	write("new", "1.0.1\n")
+	for name, target := range map[string]string{"file": outside, "untracked target": "new"} {
+		if err := os.Remove(name); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := tt.name
+			if tt.fail != "" {
+				path = "file"
+			}
+			ops := createTestGitCommitOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				if args[0] == tt.fail {
+					return exec.CommandContext(ctx, "false")
+				}
+				return exec.CommandContext(ctx, name, args...)
+			})
+
+			err := ops.CheckCommittedVersion(t.Context(), path, "1.0.1")
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error: got %v, want %q", err, tt.wantErr)
+			}
+			if got := errors.Is(err, core.ErrNotInCommit); got != tt.absent {
+				t.Errorf("not in the commit: got %v, want %v", got, tt.absent)
+			}
+		})
+	}
+}
+
+func TestOSGitCommitOperations_RootNotReadable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("file", []byte("1.0.1\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	ops := createTestGitCommitOps(func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "printf", `%s\n`, "/no/such/root")
+	})
+
+	err := ops.CheckCommittedVersion(t.Context(), "file", "1.0.1")
+	if err == nil || errors.Is(err, core.ErrNotInCommit) || !strings.Contains(err.Error(), "failed to find the repository root") {
+		t.Errorf("got %v, want a root error", err)
+	}
+}
+
+// git refuses a path outside of the repository, also for a link in a chain.
+func TestOSGitCommitOperations_StageFile_OutsideMiddleLink(t *testing.T) {
+	_, write := gitRepo(t)
+	write("real", "1.0.1\n")
+	target, err := filepath.Abs("real")
+	if err != nil {
+		t.Fatalf("Abs: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "middle")
+	for name, target := range map[string]string{outside: target, "link": outside} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+
+	if err := NewOSGitCommitOperations().StageFile(t.Context(), "link"); err != nil {
+		t.Fatalf("StageFile: %v", err)
+	}
+	out, err := exec.Command("git", "ls-files").Output()
+	if err != nil || string(out) != "link\nreal\n" {
+		t.Errorf("index: got %q, %v, want the link and the target", out, err)
 	}
 }

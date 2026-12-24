@@ -198,7 +198,7 @@ type release struct {
 	version  semver.SemVersion
 	bumpType string
 	path     string // selects the module of the tag prefix
-	file     string // staged with the commit; empty when git can ignore it
+	file     string // staged with the commit; empty when an ignore rule matches it
 	cfg      *config.Config
 	module   string // name in messages; empty for a single module
 }
@@ -218,9 +218,13 @@ type releaseReport struct {
 }
 
 // createTagAfterBump creates a git tag for the version if tag manager is enabled.
-// bumpedPath selects the module. It is not staged: git can ignore the file.
+// bumpedPath selects the module. It is not staged when an ignore rule matches it.
 func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, cfg *config.Config, silent bool) error {
-	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, cfg: cfg}}, releaseReport{silent: silent})
+	r := release{version: version, bumpType: bumpType, path: bumpedPath, cfg: cfg}
+	if tm := registry.GetTagManager(); tm != nil && tm.IsAutoCreateEnabled() && bumpedPath != "" && !tm.IgnoresFile(bumpedPath) {
+		r.file = bumpedPath
+	}
+	return commitAndTagReleases(registry, []release{r}, releaseReport{silent: silent})
 }
 
 // commitAndTagAfterBump commits bump-modified files and creates a git tag.
@@ -339,6 +343,7 @@ type releaseSelection struct {
 	exclude  []string                  // files that git add refused
 	untagged []release                 // pre-releases that get no tag, by configuration
 	unstaged []unstagedRelease         // untagged releases whose file git add refused
+	skipped  []string                  // warnings for untagged files that git does not list
 	errs     []error
 
 	prerelease bool // a pre-release got no tag, by configuration
@@ -411,7 +416,7 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []release) {
 	add := func(r *release) error {
 		// git status does not list a hidden or an ignored file.
-		if r.file == "" || tm.HidesChanges(r.file) || tm.IgnoresFile(r.file) {
+		if r.file == "" || leftOut(tm, r.file) != "" {
 			return nil
 		}
 		err := tm.StageFile(r.file)
@@ -425,10 +430,26 @@ func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []rel
 	}
 	for i := range sel.untagged {
 		r := &sel.untagged[i]
+		if r.file != "" {
+			if reason := leftOut(tm, r.file); reason != "" {
+				sel.skipped = append(sel.skipped, fmt.Sprintf("%q is not in the release commit: %s", r.file, reason))
+			}
+		}
 		if err := add(r); err != nil {
 			sel.unstaged = append(sel.unstaged, unstagedRelease{release: *r, err: err})
 		}
 	}
+}
+
+// leftOut tells why git status does not list the file, or gives "".
+func leftOut(tm tagmanager.TagManager, file string) string {
+	switch {
+	case tm.HidesChanges(file):
+		return "git ignores changes to it"
+	case tm.IgnoresFile(file):
+		return "git ignores this file"
+	}
+	return ""
 }
 
 // checkUnstaged looks at the commit for each file that git add refused. A release
@@ -436,13 +457,17 @@ func stageUntagged(tm tagmanager.TagManager, sel *releaseSelection, failed []rel
 // old version of it. Such a release gets an error, the others get a warning.
 func checkUnstaged(tm tagmanager.TagManager, sel *releaseSelection, silent bool) []error {
 	var errs []error
+	for _, warning := range sel.skipped {
+		printWarning(warning, silent)
+	}
 	for i := range sel.unstaged {
 		u := &sel.unstaged[i]
 		switch err := tm.CheckCommittedVersion(u.release.path, u.release.version); {
 		case errors.Is(err, core.ErrNotInCommit):
-			printWarning(fmt.Sprintf("%q is not in the release commit: %v", u.release.file, u.err), silent)
+			// err names the file that is absent, which can be a link target.
+			printWarning(fmt.Sprintf("A file is not in the release commit: %v. git add: %v", err, u.err), silent)
 		case err != nil:
-			errs = append(errs, u.cannotCommit())
+			errs = append(errs, fmt.Errorf("%w; %w", u.cannotCommit(), err))
 			sel.dropped = append(sel.dropped, u.release.name())
 		}
 	}

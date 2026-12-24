@@ -153,7 +153,11 @@ func fakeRepo(t *testing.T, scripts map[string]string, calls *[][]string) (*OSGi
 	}
 	return createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
 		*calls = append(*calls, args)
-		if script, ok := scripts[args[0]]; ok {
+		key := args[0]
+		if key == "check-ignore" && !slices.Contains(args, "--no-index") {
+			key = "check-ignore with the index"
+		}
+		if script, ok := scripts[key]; ok {
 			return exec.CommandContext(ctx, "sh", "-c", script)
 		}
 		if args[0] == "rev-parse" {
@@ -168,11 +172,14 @@ func TestOSGitCommitOperations_IgnoresFile(t *testing.T) {
 		scripts map[string]string
 		want    bool
 	}{
-		"ignored":       {scripts: map[string]string{"check-ignore": "exit 0"}, want: true},
-		"not ignored":   {scripts: map[string]string{"check-ignore": "exit 1"}},
-		"git error":     {scripts: map[string]string{"check-ignore": "exit 128"}},
-		"tracked":       {scripts: map[string]string{"ls-files": "printf 'H a[1]/.version\\0'", "check-ignore": "exit 0"}},
-		"no repository": {scripts: map[string]string{"rev-parse": "exit 128", "check-ignore": "exit 0"}},
+		"ignored":        {scripts: map[string]string{"check-ignore": "exit 0"}, want: true},
+		"not ignored":    {scripts: map[string]string{"check-ignore": "exit 1"}},
+		"git error":      {scripts: map[string]string{"check-ignore": "exit 128"}},
+		"in a submodule": {scripts: map[string]string{"check-ignore": "exit 0", "check-ignore with the index": "exit 128"}},
+		// With the index, a tracked file can match the path as a pattern.
+		"pattern of a tracked file": {scripts: map[string]string{"check-ignore": "exit 0", "check-ignore with the index": "exit 1"}, want: true},
+		"tracked":                   {scripts: map[string]string{"ls-files": "printf 'H a[1]/.version\\0'", "check-ignore": "exit 0"}},
+		"no repository":             {scripts: map[string]string{"rev-parse": "exit 128", "check-ignore": "exit 0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var calls [][]string
@@ -181,9 +188,9 @@ func TestOSGitCommitOperations_IgnoresFile(t *testing.T) {
 			if got := ops.IgnoresFile(t.Context(), "a[1]/.version"); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
-			if last := calls[len(calls)-1]; last[0] == "check-ignore" {
-				if want := []string{"check-ignore", "-q", "--no-index", "--", path}; !slices.Equal(last, want) {
-					t.Errorf("args: got %v, want %v", last, want)
+			if i := slices.IndexFunc(calls, func(c []string) bool { return c[0] == "check-ignore" }); i >= 0 {
+				if want := []string{"check-ignore", "-q", "--no-index", "--", path}; !slices.Equal(calls[i], want) {
+					t.Errorf("args: got %v, want %v", calls[i], want)
 				}
 			}
 		})

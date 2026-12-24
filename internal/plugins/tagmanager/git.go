@@ -276,14 +276,25 @@ func (g *OSGitCommitOperations) HidesChanges(ctx context.Context, path string) b
 func (g *OSGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
 	files, _ := g.repoFiles(ctx, path)
 	return slices.ContainsFunc(files, func(f repoFile) bool {
-		return !f.tracked && g.execCommandContext(ctx, "git", "check-ignore", "-q", "--no-index", "--", f.arg).Run() == nil
+		return !f.tracked && g.matchesIgnoreRule(ctx, f.arg)
 	})
+}
+
+func (g *OSGitCommitOperations) matchesIgnoreRule(ctx context.Context, path string) bool {
+	// With the index, a path is also a pattern that a tracked file can match.
+	if g.execCommandContext(ctx, "git", "check-ignore", "-q", "--no-index", "--", path).Run() != nil {
+		return false
+	}
+	// Only the index shows a submodule. git then stops with exit status 128.
+	err := g.execCommandContext(ctx, "git", "check-ignore", "-q", "--", path).Run()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	return !ok || exitErr.ExitCode() != 128
 }
 
 // CheckCommittedVersion reports an error when HEAD does not have version in the
 // file at path. git commits a symbolic link and not its target, so the check
-// reads the target. It returns core.ErrNotInCommit only when the absence of the
-// file is sure.
+// reads the target. It returns core.ErrNotInCommit only when HEAD surely has no
+// version of the file.
 func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path, version string) error {
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("failed to resolve %q: %w", path, err)
@@ -294,18 +305,46 @@ func (g *OSGitCommitOperations) CheckCommittedVersion(ctx context.Context, path,
 	}
 	file := files[len(files)-1]
 	if file.name == "" {
-		return fmt.Errorf("%q: %w", path, core.ErrNotInCommit)
+		return g.checkReplacedFile(ctx, files, file.arg, version)
 	}
 	out, err := g.committedContent(ctx, file.name)
 	switch {
 	case err != nil && !file.tracked:
-		return fmt.Errorf("%q: %w", file.name, core.ErrNotInCommit)
+		return g.checkReplacedFile(ctx, files, file.name, version)
 	case err != nil:
 		return fmt.Errorf("failed to read %q from the commit: %w", file.name, err)
 	}
+	return checkVersion(out, file.name, version)
+}
+
+// checkReplacedFile is for a target that HEAD does not have. HEAD can still have
+// a normal file where the work tree now has a link, with an old version.
+func (g *OSGitCommitOperations) checkReplacedFile(ctx context.Context, files []repoFile, target, version string) error {
+	for _, link := range files[:len(files)-1] {
+		if link.name == "" {
+			continue
+		}
+		entry, err := g.execCommandContext(ctx, "git", "ls-tree", "-z", "--full-tree", "HEAD", "--", link.name).Output()
+		if err != nil {
+			return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
+		}
+		// The mode of a normal file starts with "100", the mode of a link does not.
+		if !bytes.HasPrefix(entry, []byte("100")) {
+			continue
+		}
+		out, err := g.committedContent(ctx, link.name)
+		if err != nil {
+			return fmt.Errorf("failed to read %q from the commit: %w", link.name, err)
+		}
+		return checkVersion(out, link.name, version)
+	}
+	return fmt.Errorf("%q: %w", target, core.ErrNotInCommit)
+}
+
+func checkVersion(out []byte, name, version string) error {
 	got := strings.TrimSpace(string(out))
 	if v, err := semver.ParseVersion(got); err != nil || v.String() != version {
-		return fmt.Errorf("the commit has version %q in %q, not %q", got, file.name, version)
+		return fmt.Errorf("the commit has version %q in %q, not %q", got, name, version)
 	}
 	return nil
 }
@@ -341,18 +380,20 @@ func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string)
 	return nil
 }
 
-// StageFile adds the file at path, and the target of it when path is a link.
-// One git add does both, so that a refused target keeps the link out.
+// StageFile adds the file at path, and the files that it leads to when path is a
+// link. The target goes first: when git refuses it, no link goes in. One git add
+// for all of them can stage a link and then report the refusal.
 func (g *OSGitCommitOperations) StageFile(ctx context.Context, path string) error {
 	files, err := g.repoFiles(ctx, path)
 	if err != nil {
 		return err
 	}
-	pathspecs := make([]string, len(files))
-	for i, f := range files {
-		pathspecs[i] = f.pathspec()
+	for _, f := range slices.Backward(files) {
+		if err := g.StageFiles(ctx, f.pathspec()); err != nil {
+			return err
+		}
 	}
-	return g.StageFiles(ctx, pathspecs...)
+	return nil
 }
 
 func (g *OSGitCommitOperations) Commit(ctx context.Context, message string) error {

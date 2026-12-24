@@ -1134,3 +1134,177 @@ func TestRegression_BumpAllRelease_PrereleaseSubmoduleWithoutTag(t *testing.T) {
 		t.Errorf("tags: got %q, want api/v1.0.1-rc.1", got)
 	}
 }
+
+// linkToRefusedFile makes name a link to a file with version that
+// git add refuses: in a submodule of dir, or outside of dir.
+func linkToRefusedFile(t *testing.T, dir, name, kind, version string) {
+	t.Helper()
+	var target string
+	if kind == "in a submodule" {
+		lib := t.TempDir()
+		initTagPrefixRepo(t, lib, map[string]string{"v": version + "\n"})
+		gitOutput(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+		target = filepath.Join(dir, "lib", "v")
+	} else {
+		outside := t.TempDir()
+		writeRepoFile(t, outside, "v", version+"\n")
+		target = filepath.Join(outside, "v")
+	}
+	link := filepath.Join(dir, filepath.FromSlash(name))
+	rel, err := filepath.Rel(filepath.Dir(link), target)
+	if err != nil {
+		t.Fatalf("Rel: %v", err)
+	}
+	if err := os.RemoveAll(link); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := os.Symlink(rel, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+}
+
+func assertNoRelease(t *testing.T, dir, base, out string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("got exit 0, want an error, output: %s", out)
+	}
+	if got := gitOutput(t, dir, "rev-parse", "HEAD"); got != base {
+		t.Errorf("got a new commit %q, output: %s", gitOutput(t, dir, "log", "--format=%s", "-1"), out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "" {
+		t.Errorf("tags: got %q, want none, output: %s", got, out)
+	}
+}
+
+func TestRegression_BumpAllRelease_AutoRefusedLinkTarget(t *testing.T) {
+	for _, kind := range []string{"in a submodule", "outside the repository"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto})
+			linkToRefusedFile(t, dir, ".version", kind, "2.0.0")
+			gitOutput(t, dir, "add", "-A")
+			gitOutput(t, dir, "commit", "-qm", "link")
+			writeRepoFile(t, dir, "notes", "a change for the commit\n")
+			base := gitOutput(t, dir, "rev-parse", "HEAD")
+
+			out, err := runSley(t, dir, "bump", "auto")
+			assertNoRelease(t, dir, base, out, err)
+		})
+	}
+}
+
+// git check-ignore without the index does not know a submodule.
+func TestRegression_BumpAllRelease_AutoIgnoredSubmoduleFile(t *testing.T) {
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, ".gitignore": ".version\n"})
+	lib := t.TempDir()
+	initTagPrefixRepo(t, lib, map[string]string{".version": "2.0.0\n"})
+	gitOutput(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
+	gitOutput(t, dir, "commit", "-qm", "submodule")
+	base := gitOutput(t, dir, "rev-parse", "HEAD")
+
+	out, err := runSley(t, dir, "bump", "auto", "--path", "lib/.version")
+	assertNoRelease(t, dir, base, out, err)
+}
+
+// HEAD keeps the old file when git add refuses the target of a new link.
+func TestRegression_BumpAllRelease_FileReplacedByLink(t *testing.T) {
+	coordinated := strings.NewReplacer("{module_path}/v", "v", "independent", "coordinated").Replace(releaseWorkspaceCfg)
+	for _, kind := range []string{"in a submodule", "outside the repository"} {
+		for _, pre := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s pre-release %v", kind, pre), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				files := releaseWorkspaceFiles()
+				files[".sley.yaml"] = coordinated
+				files["web/.version"] = "1.0.0\n"
+				args := []string{"bump", "patch", "--all"}
+				if pre {
+					// api has a tag, and web has no tag and no new content in the commit.
+					delete(files, "web/.sley.yaml")
+					files["api/.sley.yaml"] = "path: .version\nplugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    tag-prereleases: true\n    prefix: \"api/v\"\n"
+					args = append(args, "--pre", "rc.1")
+				}
+				initTagPrefixRepo(t, dir, files)
+				linkToRefusedFile(t, dir, "web/.version", kind, "1.0.0")
+				if kind == "in a submodule" {
+					gitOutput(t, dir, "commit", "-qm", "submodule", "--", ".gitmodules", "lib")
+				}
+
+				out, err := runSley(t, dir, args...)
+				if err == nil {
+					t.Errorf("got exit 0, want an error, output: %s", out)
+				}
+				want := ""
+				if pre {
+					want = "api/v1.0.1-rc.1"
+				}
+				if got := gitOutput(t, dir, "tag", "--list"); got != want {
+					t.Errorf("tags: got %q, want %q, output: %s", got, want, out)
+				}
+			})
+		}
+	}
+}
+
+func TestRegression_BumpAllRelease_RootEndsInSpace(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "repo ")
+	initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, ".version": "1.0.0\n"})
+
+	out, err := runSley(t, dir, "bump", "patch")
+	if err != nil {
+		t.Errorf("bump failed: %v, output: %s", err, out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "v1.0.1" {
+		t.Errorf("tags: got %q, want v1.0.1, output: %s", got, out)
+	}
+}
+
+// A tag with an ignored link in the middle points to nothing.
+func TestRegression_BumpAllRelease_IgnoredLinkInChain(t *testing.T) {
+	dir := t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{".sley.yaml": tagManagerAuto, ".gitignore": "current\n", "real": "1.0.0\n"})
+	for _, link := range [][2]string{{"real", "current"}, {"current", ".version"}} {
+		if err := os.Symlink(link[0], filepath.Join(dir, link[1])); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+	}
+	gitOutput(t, dir, "add", ".version")
+	gitOutput(t, dir, "commit", "-qm", "link")
+
+	out, err := runSley(t, dir, "bump", "patch")
+	if err == nil {
+		t.Errorf("got exit 0, want an error, output: %s", out)
+	}
+	if got := gitOutput(t, dir, "tag", "--list"); got != "" {
+		t.Errorf("tags: got %q, want none, output: %s", got, out)
+	}
+}
+
+func TestRegression_BumpAllRelease_PrereleaseIgnoredWithoutTag(t *testing.T) {
+	for _, kind := range []string{"ignored", "hidden"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			files := releaseWorkspaceFiles()
+			delete(files, "web/.sley.yaml")
+			files["api/.sley.yaml"] = "path: .version\nplugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    tag-prereleases: true\n    prefix: \"api/v\"\n"
+			if kind == "ignored" {
+				files[".gitignore"] = "web/.version\n"
+			}
+			initTagPrefixRepo(t, dir, files)
+			if kind == "hidden" {
+				gitOutput(t, dir, "update-index", "--assume-unchanged", "web/.version")
+			}
+
+			out, err := runSley(t, dir, "bump", "patch", "--all", "--pre", "rc.1")
+			if err != nil {
+				t.Errorf("bump failed: %v, output: %s", err, out)
+			}
+			if !strings.Contains(out, "not in the release commit") {
+				t.Errorf("got output %q, want the warning", out)
+			}
+		})
+	}
+}

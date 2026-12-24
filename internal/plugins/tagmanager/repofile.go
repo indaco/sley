@@ -9,7 +9,7 @@ import (
 	"unicode"
 )
 
-// repoFile is one file behind a path: a symbolic link, or the target of it.
+// repoFile is one file behind a path: a symbolic link, or a file that it leads to.
 type repoFile struct {
 	arg     string // the path to give to git
 	name    string // the name from the repository root, empty outside of it
@@ -34,8 +34,13 @@ func (g *OSGitCommitOperations) repoFiles(ctx context.Context, path string) ([]r
 	}
 
 	var files []repoFile
-	for _, entry := range pathEntries(path) {
+	entries := pathEntries(path)
+	for i, entry := range entries {
 		f := repoFile{arg: entry, name: nameInRepo(root, entry)}
+		// git has no content for a link outside of the repository.
+		if f.name == "" && i > 0 && i < len(entries)-1 {
+			continue
+		}
 		if f.name != "" {
 			if err := g.findInIndex(ctx, root, &f); err != nil {
 				return nil, err
@@ -59,7 +64,13 @@ func (g *OSGitCommitOperations) findTopLevel(ctx context.Context) (string, error
 	if err != nil {
 		return "", fmt.Errorf("failed to find the repository root: %w", err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	// A directory name can end with a space.
+	root := strings.TrimRight(string(out), "\r\n")
+	// Without this, each file would seem to be outside of the repository.
+	if _, err := os.Stat(root); err != nil {
+		return "", fmt.Errorf("failed to find the repository root: %w", err)
+	}
+	return root, nil
 }
 
 // findInIndex sets the index state of f, and the name that git has for it.
@@ -87,21 +98,41 @@ func (g *OSGitCommitOperations) findInIndex(ctx context.Context, root string, f 
 	return nil
 }
 
-// pathEntries returns the absolute path, with its directory links resolved, and
-// then the target when path is a link.
+// pathEntries returns the absolute path, with its directory links resolved. When
+// path is a link, each file that it leads to follows, the target last.
 func pathEntries(path string) []string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return []string{path}
 	}
-	entry := abs
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(abs)); err == nil {
-		entry = filepath.Join(dir, filepath.Base(abs))
+	entries := []string{resolveDir(abs)}
+	// A dangling link or a loop has no target.
+	if _, err := filepath.EvalSymlinks(abs); err != nil {
+		return entries
 	}
-	if target, err := filepath.EvalSymlinks(abs); err == nil && target != entry && !sameEntry(target, entry) {
-		return []string{entry, target}
+	for next := entries[0]; ; {
+		dest, err := os.Readlink(next)
+		if err != nil {
+			return entries
+		}
+		if !filepath.IsAbs(dest) {
+			// filepath.Join would remove ".." before the links are resolved.
+			dest = filepath.Dir(next) + string(filepath.Separator) + dest
+		}
+		next = resolveDir(dest)
+		if !sameEntry(next, entries[len(entries)-1]) {
+			entries = append(entries, next)
+		}
 	}
-	return []string{entry}
+}
+
+// resolveDir resolves the links of the directory of path, not of path itself.
+func resolveDir(path string) string {
+	dir, base := filepath.Split(path)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	return filepath.Join(dir, base)
 }
 
 // nameInRepo returns the name of path from root, with "/" separators, or "" for

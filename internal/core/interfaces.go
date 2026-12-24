@@ -152,10 +152,12 @@ type GitCommitOperations interface {
 	GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error)
 	// HasStagedChanges reports whether the index differs from HEAD.
 	HasStagedChanges(ctx context.Context) (bool, error)
-	// HidesChanges reports whether an index bit makes git ignore changes to path.
+	// HidesChanges reports whether an index bit makes git ignore changes to path
+	// or to its link target.
 	HidesChanges(ctx context.Context, path string) bool
 
-	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+	// IgnoresFile reports whether an ignore rule keeps path or its link target
+	// out of a commit.
 	IgnoresFile(ctx context.Context, path string) bool
 
 	// CheckCommittedVersion reports an error when HEAD does not have version in

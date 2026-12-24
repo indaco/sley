@@ -209,7 +209,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 			name: "pre-release whose refused file is not in the commit", releases: []release{pre, two[1]},
 			stageFails: "api/.version", absent: "api/.version",
 			wantCommits: []string{"chore(release): web/v2.0.0"}, wantTags: []string{"web/v2.0.0"},
-			wantOutput: `"api/.version" is not in the release commit: is in submodule`,
+			wantOutput: `A file is not in the release commit: "api/.version": the commit does not have the file. git add: is in submodule`,
 		},
 		{
 			name: "pre-release whose refused file has an old version", releases: []release{pre, two[1]},
@@ -710,6 +710,14 @@ func TestStageUntagged(t *testing.T) {
 
 	stageUntagged(plugin, &sel, append(releases("failed", "refused-failed"), release{}))
 
+	skipped := []string{
+		`"hidden" is not in the release commit: git ignores changes to it`,
+		`"ignored" is not in the release commit: git ignores this file`,
+	}
+	if !slices.Equal(sel.skipped, skipped) {
+		t.Errorf("skipped: got %q, want %q", sel.skipped, skipped)
+	}
+
 	if want := []string{"failed", "refused-failed", "pre", "refused-pre"}; !slices.Equal(added, want) {
 		t.Errorf("git add: got %v, want %v", added, want)
 	}
@@ -729,6 +737,7 @@ func TestCheckUnstaged(t *testing.T) {
 	for _, name := range []string{"absent", "old", "new"} {
 		sel.unstaged = append(sel.unstaged, unstagedRelease{release: release{path: name, file: name, module: name}, err: errors.New("refused")})
 	}
+	sel.skipped = []string{"skipped"}
 
 	var errs []error
 	got, err := captureStderr(t, func() { errs = checkUnstaged(plugin, &sel, true) })
@@ -736,10 +745,10 @@ func TestCheckUnstaged(t *testing.T) {
 		t.Fatalf("captureStderr: %v", err)
 	}
 
-	if want := "\"absent\" is not in the release commit: refused\n"; got != want {
+	if want := "skipped\nA file is not in the release commit: \"absent\": the commit does not have the file. git add: refused\n"; got != want {
 		t.Errorf("stderr: got %q, want %q", got, want)
 	}
-	if err := errors.Join(errs...); err == nil || err.Error() != `cannot commit "old": refused` {
+	if err := errors.Join(errs...); err == nil || err.Error() != `cannot commit "old": refused; old version` {
 		t.Errorf("error: got %v", err)
 	}
 	if want := []string{"old"}; !slices.Equal(sel.dropped, want) {
@@ -766,5 +775,34 @@ func TestCommitAndTagReleases_BlockedTagCause(t *testing.T) {
 	want := `no tag "v1.0.0": the check of module "web/.version" failed: git failed for web/.version`
 	if err == nil || strings.Count(err.Error(), want) != 1 {
 		t.Errorf("got %v, want one %q", err, want)
+	}
+}
+
+// "bump auto" stages its version file unless an ignore rule matches it.
+func TestCreateTagAfterBump_Stage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ignored bool
+		want    []string
+	}{
+		"listed":  {want: []string{"api/.version"}},
+		"ignored": {ignored: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			registry, _, commitOps := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
+			commitOps.IgnoresFileFn = func(context.Context, string) bool { return tt.ignored }
+			var added []string
+			commitOps.StageFilesFn = func(_ context.Context, files ...string) error {
+				added = append(added, files...)
+				return nil
+			}
+			commitOps.GetModifiedFilesFn = func(context.Context) ([]string, error) { return nil, nil }
+
+			if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "api/.version", &config.Config{}, true); err != nil {
+				t.Fatalf("createTagAfterBump: %v", err)
+			}
+			if !slices.Equal(added, tt.want) {
+				t.Errorf("git add: got %v, want %v", added, tt.want)
+			}
+		})
 	}
 }

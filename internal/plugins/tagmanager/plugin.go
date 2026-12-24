@@ -40,10 +40,11 @@ type TagManager interface {
 	// current prefix and module path.
 	TemplateData(version semver.SemVersion) TemplateData
 
-	// HidesChanges reports whether git ignores changes to path.
+	// HidesChanges reports whether git ignores changes to path or its link target.
 	HidesChanges(path string) bool
 
-	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+	// IgnoresFile reports whether an ignore rule keeps path or its link target
+	// out of a commit.
 	IgnoresFile(path string) bool
 
 	// StageFile adds one release file, and its link target, to the next commit.
@@ -311,7 +312,7 @@ func (p *TagManagerPlugin) TemplateData(version semver.SemVersion) TemplateData 
 	return NewTemplateData(version, p.config.Prefix, p.modulePath)
 }
 
-// HidesChanges reports whether git ignores changes to path.
+// HidesChanges reports whether git ignores changes to path or its link target.
 func (p *TagManagerPlugin) HidesChanges(path string) bool {
 	if answer, ok := p.hidden[path]; ok {
 		return answer
@@ -334,7 +335,8 @@ func (p *TagManagerPlugin) CheckCommittedVersion(path string, version semver.Sem
 	return p.commitOps.CheckCommittedVersion(context.TODO(), path, version.String())
 }
 
-// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+// IgnoresFile reports whether an ignore rule keeps path or its link target
+// out of a commit.
 func (p *TagManagerPlugin) IgnoresFile(path string) bool {
 	return p.commitOps.IgnoresFile(context.TODO(), path)
 }
