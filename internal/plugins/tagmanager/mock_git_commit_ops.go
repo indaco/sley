@@ -16,6 +16,8 @@ type MockGitCommitOperations struct {
 	HidesChangesFn     func(ctx context.Context, path string) bool
 	IgnoresFileFn      func(ctx context.Context, path string) bool
 
+	Excluded []string // the paths that GetModifiedFiles left out
+
 	CheckCommittedVersionFn func(ctx context.Context, path, version string) error
 }
 
@@ -39,7 +41,8 @@ func (m *MockGitCommitOperations) Commit(ctx context.Context, message string) er
 }
 
 // GetModifiedFiles implements core.GitCommitOperations.
-func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string, error) {
+func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error) {
+	m.Excluded = append(m.Excluded, exclude...)
 	if m.GetModifiedFilesFn != nil {
 		return m.GetModifiedFilesFn(ctx)
 	}

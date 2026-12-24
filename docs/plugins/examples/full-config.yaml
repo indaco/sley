@@ -97,7 +97,7 @@ plugins:
     prefix: v # Use "{module_path}/v" for monorepo path-prefixed tags
     annotate: true
     push: false
-    tag-prereleases: false # Set to true to also tag pre-releases
+    tag-prereleases: false # By default a pre-release gets no commit and no tag; set to true for both
     sign: false
     signing-key: ""
     message-template: "Release {version}"

@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 )
 
@@ -133,6 +134,9 @@ type GitTagOperations interface {
 	DeleteRemoteTag(ctx context.Context, name string) error
 }
 
+// ErrNotInCommit reports a file that the last commit does not have.
+var ErrNotInCommit = errors.New("the commit does not have the file")
+
 // GitCommitOperations provides git staging and commit capabilities.
 type GitCommitOperations interface {
 	// StageFiles stages the specified files for commit (git add).
@@ -140,7 +144,7 @@ type GitCommitOperations interface {
 	// Commit creates a commit with the given message (git commit -m).
 	Commit(ctx context.Context, message string) error
 	// GetModifiedFiles returns the pathspecs of the uncommitted changes, for git add.
-	GetModifiedFiles(ctx context.Context) ([]string, error)
+	GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error)
 	// HasStagedChanges reports whether the index differs from HEAD.
 	HasStagedChanges(ctx context.Context) (bool, error)
 	// HidesChanges reports whether an index bit makes git ignore changes to path.

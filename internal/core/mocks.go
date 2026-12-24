@@ -523,7 +523,7 @@ func (m *MockGitCommitOperations) Commit(ctx context.Context, message string) er
 	return nil
 }
 
-func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string, error) {
+func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context, exclude ...string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.GetModifiedCalls++

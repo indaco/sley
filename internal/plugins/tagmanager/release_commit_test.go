@@ -53,18 +53,17 @@ func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
 		name          string
 		template      string
 		modified      []string
-		extra         []string
 		nothingStaged bool
 		checkErr      error
 		wantStaged    []string
 		wantMessage   string // empty: no commit
 	}{
 		{
-			name: "default template", modified: []string{"web/.version", "api/.version"}, extra: []string{"api/.version", "web/.version"},
+			name: "default template", modified: []string{"web/.version", "api/.version"},
 			wantStaged: []string{"api/.version", "web/.version"}, wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6",
 		},
 		{
-			name: "custom template", template: "release {module_path} {version}", extra: []string{"api/.version"},
+			name: "custom template", template: "release {module_path} {version}", modified: []string{"api/.version"},
 			wantStaged: []string{"api/.version"}, wantMessage: "release api, web 1.0.6, 2.0.6",
 		},
 		{name: "files are fully staged", wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6"},
@@ -72,7 +71,7 @@ func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
 			name: "default template set by the loader", template: "chore(release): {tag}",
 			wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6",
 		},
-		{name: "nothing staged", extra: []string{"api/.version"}, nothingStaged: true, wantStaged: []string{"api/.version"}},
+		{name: "nothing staged", modified: []string{"api/.version"}, nothingStaged: true, wantStaged: []string{"api/.version"}},
 		{name: "staged check fails", checkErr: checkErr},
 	}
 
@@ -93,7 +92,7 @@ func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
 				},
 			})
 
-			committed, err := plugin.CommitChanges(releases, tt.extra)
+			committed, err := plugin.CommitChanges(releases, nil)
 
 			if !errors.Is(err, tt.checkErr) {
 				t.Errorf("error: got %v, want %v", err, tt.checkErr)
@@ -311,10 +310,10 @@ func TestOSGitCommitOperations_CheckCommittedVersion(t *testing.T) {
 		wantErr string
 	}{
 		{name: "version in the commit", path: ".version", version: "1.0.0"},
-		{name: "old version in the commit", path: ".version", version: "1.0.1", wantErr: `the commit has version "1.0.0"`},
+		{name: "old version in the commit", path: ".version", version: "1.0.1", wantErr: `the commit has version "1.0.0" in ".version"`},
 		{name: "link to a tracked file", path: "tracked-link", version: "1.0.0"},
-		{name: "link to an untracked file", path: "untracked-link", version: "1.0.0", wantErr: "the commit does not have new"},
-		{name: "no file", path: "missing", version: "1.0.0", wantErr: "failed to resolve missing"},
+		{name: "link to an untracked file", path: "untracked-link", version: "1.0.0", wantErr: `"new": the commit does not have the file`},
+		{name: "no file", path: "missing", version: "1.0.0", wantErr: `failed to resolve "missing"`},
 	}
 
 	for _, tt := range rows {

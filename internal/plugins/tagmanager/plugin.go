@@ -61,7 +61,7 @@ type TagManager interface {
 
 	// CommitChanges stages modified files and makes one commit for all releases.
 	// It reports false when there is nothing to commit.
-	CommitChanges(releases []TemplateData, extraFiles []string) (bool, error)
+	CommitChanges(releases []TemplateData, exclude []string) (bool, error)
 }
 
 // Config holds configuration for the tag manager plugin.
@@ -348,19 +348,13 @@ func (p *TagManagerPlugin) CheckUnmerged() error {
 // CommitChanges stages modified files and makes one commit for all releases.
 // It detects modified files via git status plus any explicitly provided extraFiles,
 // then commits with a message formatted from the CommitMessageTemplate.
-func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, extraFiles []string) (bool, error) {
-	var filesToStage []string
-
-	// Start with explicitly provided files (e.g., the .version file path)
-	filesToStage = append(filesToStage, extraFiles...)
-
-	// Also detect any other modified files via git status
+func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, exclude []string) (bool, error) {
 	ctx := context.TODO()
-	modified, err := p.commitOps.GetModifiedFiles(ctx)
+	// git status gives all modified files. A file that git add refused stays out.
+	filesToStage, err := p.commitOps.GetModifiedFiles(ctx, exclude...)
 	if err != nil {
 		return false, fmt.Errorf("failed to detect modified files: %w", err)
 	}
-	filesToStage = append(filesToStage, modified...)
 
 	// Deduplicate files
 	filesToStage = deduplicateStrings(filesToStage)

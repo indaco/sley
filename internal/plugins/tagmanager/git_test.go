@@ -691,7 +691,7 @@ func TestOSGitCommitOperations_GetModifiedFiles(t *testing.T) {
 			})
 
 			files, err := ops.GetModifiedFiles(t.Context())
-			if err == nil || !strings.Contains(err.Error(), "unmerged path shared") || files != nil {
+			if err == nil || !strings.Contains(err.Error(), `unmerged path "shared"`) || files != nil {
 				t.Errorf("%s: got %q and error %v, want the unmerged path", state, files, err)
 			}
 		}

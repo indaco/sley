@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/changeloggenerator"
@@ -88,6 +90,9 @@ func TestCommitAndTagReleases(t *testing.T) {
 		stageFails  string // file that git add refuses
 		unmergedErr string
 		stale       string // file without the release version in the commit
+		absent      string // file that the commit does not have
+		noneReady   bool   // no release passes the check after the commit
+		checkOnly   []release
 	}{
 		{
 			name: "two modules", releases: two,
@@ -125,65 +130,108 @@ func TestCommitAndTagReleases(t *testing.T) {
 			name: "git ignores changes to one file", releases: two, hidden: "web/.version",
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
-			wantErr:     "no tag for web/.version: git ignores changes",
+			wantErr:     `no tag for "web/.version": git ignores changes`,
 			wantOutput:  "no tag of their own: web/.version",
 		},
-		{name: "git ignores changes to all files", releases: two[1:], hidden: "web/.version", wantErr: "no tag for web/.version"},
+		{name: "git ignores changes to all files", releases: two[1:], hidden: "web/.version", wantErr: `no tag for "web/.version"`},
 		{
 			// The commit has the old version of web, so the shared tag is wrong.
-			name: "hidden file with a shared tag", prefix: "v", hidden: "web/.version",
+			name: "hidden file with a shared tag", prefix: "v", hidden: "web/.version", stale: "web/.version",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantErr:     "no tag for web/.version",
+			wantErr:     `no tag "v1.0.0": the commit has an old version`,
 			wantOutput:  "no tag of their own: web/.version",
 		},
 		{
 			name: "ignored file", releases: two, ignored: "web/.version",
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
-			wantErr:     "no tag for web/.version: git ignores this file",
+			wantErr:     `no tag for "web/.version": git ignores this file`,
 			wantOutput:  "no tag of their own: web/.version",
 		},
 		{
-			name: "ignored file with a shared tag", prefix: "v", ignored: "web/.version",
+			name: "ignored file with a shared tag", prefix: "v", ignored: "web/.version", absent: "web/.version",
 			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
 			wantTags:    []string{"v1.0.0"},
-			wantErr:     "no tag for web/.version",
+			wantErr:     `no tag for "web/.version"`,
 			wantOutput:  "no tag of their own: web/.version",
 		},
 		{name: "pre-release", releases: []release{pre}, hidden: "api/.version", wantOutput: noPrereleaseLine},
 		{name: "silent pre-release", releases: []release{pre}, silent: true},
-		{name: "pre-release and a module with an error", releases: []release{pre, two[1]}, hidden: "web/.version", wantErr: "no tag for web/.version"},
+		{name: "pre-release and a module with an error", releases: []release{pre, two[1]}, hidden: "web/.version", wantErr: `no tag for "web/.version"`},
 		{
 			name: "git add refuses one file", releases: two, stageFails: "web/.version",
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
-			wantErr:     "no tag for web/.version: is in submodule",
+			wantErr:     `no tag for "web/.version": is in submodule`,
 			wantOutput:  "no tag of their own: web/.version",
 		},
-		{name: "git add refuses all files", releases: two[1:], stageFails: "web/.version", wantErr: "no tag for web/.version"},
+		{name: "git add refuses all files", releases: two[1:], stageFails: "web/.version", wantErr: `no tag for "web/.version"`},
 		{name: "unmerged path before the first add", releases: two, unmergedErr: "unmerged path x", wantErr: "unmerged path x"},
 		{
 			name: "commit without the version of one module", releases: two, stale: "web/.version",
 			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
-			wantErr:     "no tag for web/.version: old version",
+			wantErr:     `no tag for "web/.version": old version`,
+			wantOutput:  "no tag of their own: web/.version",
 		},
 		{
-			// The shared tag stays for the module that has the version.
 			name: "stale first module of a shared tag", prefix: "v", stale: "web/.version",
 			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
-			wantTags:    []string{"v1.0.0"},
-			wantErr:     "no tag for web/.version",
+			wantErr:     `no tag "v1.0.0": the commit has an old version`,
+			wantOutput:  "no tag of their own: web/.version",
 		},
 		{
 			name: "stale second module of a shared tag", prefix: "v", stale: "web/.version",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
 			wantCommits: []string{"chore(release): v1.0.0"},
+			wantErr:     `no tag "v1.0.0": the commit has an old version`,
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "git add refuses one module of a shared tag", prefix: "v", stageFails: "web/.version", stale: "web/.version",
+			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantErr:     `no tag "v1.0.0": the commit has an old version`,
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "refused file that is not in the commit keeps a shared tag", prefix: "v", stageFails: "web/.version", absent: "web/.version",
+			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
 			wantTags:    []string{"v1.0.0"},
-			wantErr:     "no tag for web/.version",
+			wantErr:     `no tag for "web/.version": is in submodule`,
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "module with an error and an old version blocks a shared tag", prefix: "v", stale: "web/.version",
+			releases: []release{moduleRelease("api", 1)}, checkOnly: []release{moduleRelease("web", 1)}, failed: []string{"web"},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantErr:     `no tag "v1.0.0": the commit has an old version`,
+			wantOutput:  "no tag of their own: web",
+		},
+		{
+			name: "module with an error and the new version keeps a shared tag", prefix: "v",
+			releases: []release{moduleRelease("api", 1)}, checkOnly: []release{moduleRelease("web", 1)}, failed: []string{"web"},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantTags:    []string{"v1.0.0"},
+			wantOutput:  "no tag of their own: web",
+		},
+		{
+			name: "nothing committed and no module passes the check", releases: two[1:], stale: "web/.version", nothing: true, noneReady: true,
+			wantErr: `no tag for "web/.version": old version`,
+		},
+		{
+			name: "no module passes the check", releases: two[1:], stale: "web/.version", noneReady: true,
+			wantCommits: []string{"chore(release): web/v2.0.0"},
+			wantErr:     `no tag for "web/.version": old version`,
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "unmerged path keeps the earlier errors", releases: two, hidden: "api/.version", unmergedErr: "unmerged path x",
+			wantErr: `no tag for "api/.version"`,
 		},
 		{
 			name: "no file to stage and an ignored version file", releases: []release{{version: semver.SemVersion{Major: 1}, path: "api/.version"}},
@@ -227,16 +275,11 @@ func TestCommitAndTagReleases(t *testing.T) {
 				}
 				return nil, nil
 			}
-			commitOps.CheckCommittedVersionFn = func(_ context.Context, path, _ string) error {
-				if path == tt.stale {
-					return errors.New("old version")
-				}
-				return nil
-			}
+			commitOps.CheckCommittedVersionFn = fakeCommitCheck(tt.stale, tt.absent)
 
 			var err error
 			output, captureErr := testutils.CaptureStdout(func() {
-				err = commitAndTagReleases(registry, tt.releases, releaseReport{failed: tt.failed, silent: tt.silent})
+				err = commitAndTagReleases(registry, tt.releases, releaseReport{failed: tt.failed, checkOnly: tt.checkOnly, silent: tt.silent})
 			})
 			if captureErr != nil {
 				t.Fatalf("CaptureStdout: %v", captureErr)
@@ -249,12 +292,14 @@ func TestCommitAndTagReleases(t *testing.T) {
 				t.Errorf("commits: got %v, want %v", rec.commits, tt.wantCommits)
 			}
 			assertNoAddBeforeUnmerged(t, tt.unmergedErr, added)
+			assertExcluded(t, commitOps.Excluded, tt.stageFails, tt.wantCommits != nil)
 			if !slices.Equal(rec.tags, tt.wantTags) {
 				t.Errorf("tags: got %v, want %v", rec.tags, tt.wantTags)
 			}
 			assertReleaseText(t, output, tt.wantOutput)
+			assertNoTagLine(t, tt.noneReady, output)
 			wantWarning := tt.failed != nil && tt.wantCommits != nil || strings.Contains(tt.wantOutput, "no tag of their own")
-			assertReleaseOutput(t, output, wantWarning, tt.wantCommits != nil && !tt.silent, tt.silent)
+			assertReleaseOutput(t, output, wantWarning, tt.wantCommits != nil && !tt.silent && !tt.noneReady, tt.silent)
 			if got := plugin.GetConfig().Prefix; got != prefix {
 				t.Errorf("prefix: got %q, want %q", got, prefix)
 			}
@@ -269,6 +314,40 @@ func assertNoAddBeforeUnmerged(t *testing.T, unmergedErr string, added []string)
 	t.Helper()
 	if unmergedErr != "" && added != nil {
 		t.Errorf("got git add of %v before the unmerged check", added)
+	}
+}
+
+// assertExcluded checks that only the refused file stays out of the bulk add.
+func assertExcluded(t *testing.T, got []string, stageFails string, committed bool) {
+	t.Helper()
+	var want []string
+	if stageFails != "" && committed {
+		want = []string{stageFails}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("excluded from the commit: got %v, want %v", got, want)
+	}
+}
+
+// fakeCommitCheck gives a commit that has an old version of the file stale, and
+// does not have the file absent.
+func fakeCommitCheck(stale, absent string) func(context.Context, string, string) error {
+	return func(_ context.Context, path, _ string) error {
+		if path == absent {
+			return fmt.Errorf("%q: %w", path, core.ErrNotInCommit)
+		}
+		if path == stale {
+			return errors.New("old version")
+		}
+		return nil
+	}
+}
+
+// A run without a release that can get a tag says nothing about tags.
+func assertNoTagLine(t *testing.T, noneReady bool, output string) {
+	t.Helper()
+	if noneReady && strings.Contains(output, "tags go on the current commit") {
+		t.Errorf("output: got %q, want no line about tags", output)
 	}
 }
 
@@ -427,8 +506,9 @@ func TestPostBumpForModule_Errors(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error: got %v, want %q", err, tt.want)
 			}
-			if got != (release{}) {
-				t.Errorf("release: got %+v, want none", got)
+			// The file of the module can be in the commit, so the run needs it.
+			if got.path != path || got.version.String() != "1.0.1" {
+				t.Errorf("release: got %+v, want version 1.0.1 at %s", got, path)
 			}
 		})
 	}
@@ -440,6 +520,37 @@ type failingChangelogGenerator struct {
 }
 
 func (f *failingChangelogGenerator) GenerateForVersion(_, _, _ string) error { return f.err }
+
+// A module with a post-bump error has its new version in the commit or not. The
+// content decides if a shared tag is correct.
+func TestRunPerModulePostBump_SharedTagOfModuleWithError(t *testing.T) {
+	result := func(module, oldVersion string) workspace.ExecutionResult {
+		return workspace.ExecutionResult{
+			Module:     &workspace.Module{Name: module, Path: module + "/.version", RelPath: module + "/.version", Dir: module},
+			OldVersion: oldVersion,
+			NewVersion: "1.0.1",
+			Success:    true,
+		}
+	}
+	rec := &releaseRecorder{}
+	registry, _, commitOps := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "v"}, rec, nil, "", true)
+	commitOps.CheckCommittedVersionFn = func(_ context.Context, path, _ string) error {
+		if path == "web/.version" {
+			return errors.New("old version")
+		}
+		return nil
+	}
+	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
+
+	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{result("api", "1.0.0"), result("web", "bad")}, registry, nil, op, "patch", true, true)
+
+	if err == nil || !strings.Contains(err.Error(), `no tag "v1.0.1"`) {
+		t.Errorf("error: got %v, want the shared tag refused", err)
+	}
+	if len(rec.tags) != 0 {
+		t.Errorf("tags: got %v, want none", rec.tags)
+	}
+}
 
 func TestSyncedFiles(t *testing.T) {
 	files := []dependencycheck.FileConfig{{Path: "package.json"}}
@@ -521,5 +632,103 @@ func TestValidateTagAvailable_PreWriteChecks(t *testing.T) {
 				t.Errorf("got %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestIgnoresTarget(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"plain", "real"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	if err := os.Symlink("real", "link"); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	target, err := filepath.EvalSymlinks("link")
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+
+	tests := []struct {
+		name, path, ignored string
+		want                bool
+	}{
+		{name: "ignored path", path: "plain", ignored: "plain", want: true},
+		{name: "link to an ignored file", path: "link", ignored: target, want: true},
+		{name: "link to a tracked file", path: "link", ignored: "plain"},
+		{name: "not a link", path: "plain", ignored: "real"},
+		{name: "no file", path: "missing", ignored: "real"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{}, &releaseRecorder{}, nil, "", true)
+			commitOps.IgnoresFileFn = func(_ context.Context, path string) bool { return path == tt.ignored }
+
+			if got := ignoresTarget(plugin, tt.path); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTagsToCheck(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("bad", 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile("bad/.sley.yaml", []byte("plugins: [\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	_, plugin, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
+	stable := semver.SemVersion{Major: 1}
+
+	got := tagsToCheck(plugin, []release{
+		{version: stable, path: "bad/.version", cfg: &config.Config{}},
+		{version: semver.SemVersion{Major: 1, PreRelease: "rc.1"}, path: "pre/.version"},
+		{version: stable, path: "api/.version"},
+	})
+
+	if len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
+		t.Errorf("got %+v, want the api release with v1.0.0", got)
+	}
+}
+
+func TestStageUntagged(t *testing.T) {
+	releases := func(names ...string) []release {
+		var list []release
+		for _, name := range names {
+			list = append(list, release{file: name, module: name})
+		}
+		return list
+	}
+	_, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{}, &releaseRecorder{}, nil, "", true)
+	commitOps.HidesChangesFn = func(_ context.Context, path string) bool { return path == "hidden" }
+	commitOps.IgnoresFileFn = func(_ context.Context, path string) bool { return path == "ignored" }
+	var added []string
+	commitOps.StageFilesFn = func(_ context.Context, files ...string) error {
+		added = append(added, files...)
+		if strings.HasPrefix(files[0], "refused") {
+			return errors.New("is in submodule")
+		}
+		return nil
+	}
+	sel := releaseSelection{untagged: releases("hidden", "ignored", "pre", "refused-pre")}
+
+	stageUntagged(plugin, &sel, append(releases("failed", "refused-failed"), release{}))
+
+	if want := []string{"failed", "refused-failed", "pre", "refused-pre"}; !slices.Equal(added, want) {
+		t.Errorf("git add: got %v, want %v", added, want)
+	}
+	if want := []string{"refused-failed", "refused-pre"}; !slices.Equal(sel.exclude, want) {
+		t.Errorf("excluded: got %v, want %v", sel.exclude, want)
+	}
+	// A module with an error is in the list of the caller.
+	if want := []string{"refused-pre"}; !slices.Equal(sel.dropped, want) {
+		t.Errorf("modules: got %v, want %v", sel.dropped, want)
+	}
+	if err := errors.Join(sel.errs...); err == nil || err.Error() != `cannot commit "refused-pre": is in submodule` {
+		t.Errorf("error: got %v", err)
 	}
 }

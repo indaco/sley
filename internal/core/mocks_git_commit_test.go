@@ -58,3 +58,10 @@ func TestMockGitCommitOperations_CheckCommittedVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestMockGitCommitOperations_GetModifiedFiles(t *testing.T) {
+	mock := &MockGitCommitOperations{ModifiedFiles: []string{".version"}}
+	if got, err := mock.GetModifiedFiles(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("got %v, %v", got, err)
+	}
+}

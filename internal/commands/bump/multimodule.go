@@ -118,6 +118,7 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 	var postBumpErrors []error
 	var releases []release
 	var failed []string
+	var checkOnly []release
 	for _, result := range results {
 		if !result.Success || result.Module == nil {
 			continue
@@ -126,6 +127,9 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 		if err != nil {
 			postBumpErrors = append(postBumpErrors, err)
 			failed = append(failed, result.Module.Name)
+			if rel.path != "" {
+				checkOnly = append(checkOnly, rel)
+			}
 			continue
 		}
 		releases = append(releases, rel)
@@ -135,44 +139,47 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 	if len(postBumpErrors) > 0 {
 		moduleErr = fmt.Errorf("%d module(s) had post-bump errors: %w", len(postBumpErrors), postBumpErrors[0])
 	}
-	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, releaseReport{failed: failed, silent: silent}))
+	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, releaseReport{failed: failed, checkOnly: checkOnly, silent: silent}))
 }
 
 // postBumpForModule runs post-bump actions and extension hooks for a single module.
-// It returns the release to commit and tag.
+// It returns the release to commit and tag. After an error of a post-bump step,
+// the release is still set: its file can be in the commit.
 func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) (release, error) {
 	newVer, err := semver.ParseVersion(result.NewVersion)
 	if err != nil {
 		return release{}, fmt.Errorf("module %s: failed to parse new version %q: %w", result.Module.Name, result.NewVersion, err)
 	}
-	oldVer, err := semver.ParseVersion(result.OldVersion)
-	if err != nil {
-		return release{}, fmt.Errorf("module %s: failed to parse old version %q: %w", result.Module.Name, result.OldVersion, err)
-	}
-
 	modulePath := deriveModulePath(result.Module.RelPath)
-	moduleName := resolveModuleName(result.Module.Name)
 	effectiveCfg := resolveModuleConfig(cfg, modulePath, result.Module.Dir)
-
-	// Post-bump actions (dep-sync, changelog, audit-log)
-	independentVersioning := cfg != nil && cfg.Workspace != nil && cfg.Workspace.IsIndependentVersioning()
-	if err := executePostBumpActions(registry, newVer, oldVer, bumpTypeStr, result.Module.Path, moduleName, modulePath, independentVersioning); err != nil {
-		return release{}, fmt.Errorf("module %s: post-bump actions: %w", result.Module.Name, err)
-	}
-
-	// Post-bump extension hooks
-	if err := runPostBumpExtensionHooks(ctx, effectiveCfg, result.Module.Path, oldVer.String(), bumpTypeStr, skipHooks); err != nil {
-		return release{}, fmt.Errorf("module %s: post-bump hooks: %w", result.Module.Name, err)
-	}
-
-	return release{
+	rel := release{
 		version:  newVer,
 		bumpType: bumpTypeStr,
 		path:     result.Module.Path,
 		file:     result.Module.Path,
 		cfg:      effectiveCfg,
 		module:   result.Module.Name,
-	}, nil
+	}
+
+	oldVer, err := semver.ParseVersion(result.OldVersion)
+	if err != nil {
+		return rel, fmt.Errorf("module %s: failed to parse old version %q: %w", result.Module.Name, result.OldVersion, err)
+	}
+
+	moduleName := resolveModuleName(result.Module.Name)
+
+	// Post-bump actions (dep-sync, changelog, audit-log)
+	independentVersioning := cfg != nil && cfg.Workspace != nil && cfg.Workspace.IsIndependentVersioning()
+	if err := executePostBumpActions(registry, newVer, oldVer, bumpTypeStr, result.Module.Path, moduleName, modulePath, independentVersioning); err != nil {
+		return rel, fmt.Errorf("module %s: post-bump actions: %w", result.Module.Name, err)
+	}
+
+	// Post-bump extension hooks
+	if err := runPostBumpExtensionHooks(ctx, effectiveCfg, result.Module.Path, oldVer.String(), bumpTypeStr, skipHooks); err != nil {
+		return rel, fmt.Errorf("module %s: post-bump hooks: %w", result.Module.Name, err)
+	}
+
+	return rel, nil
 }
 
 // runPreBumpPhase runs extension hooks and validations for all modules before any

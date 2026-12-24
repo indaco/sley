@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -928,14 +929,16 @@ func TestTagManagerPlugin_CommitChanges_AutoDetect(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 2, Minor: 0, Patch: 0}
-	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, []string{".version"})
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, []string{"refused"})
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
 
-	// Should include extraFiles + auto-detected files
-	if len(stagedFiles) != 3 {
-		t.Errorf("CommitChanges() staged %d files, want 3: %v", len(stagedFiles), stagedFiles)
+	if len(stagedFiles) != 2 {
+		t.Errorf("CommitChanges() staged %d files, want 2: %v", len(stagedFiles), stagedFiles)
+	}
+	if want := []string{"refused"}; !slices.Equal(mockCommitOps.Excluded, want) {
+		t.Errorf("excluded: got %v, want %v", mockCommitOps.Excluded, want)
 	}
 }
 
@@ -945,7 +948,7 @@ func TestTagManagerPlugin_CommitChanges_Deduplication(t *testing.T) {
 
 	mockCommitOps := &MockGitCommitOperations{
 		GetModifiedFilesFn: func(ctx context.Context) ([]string, error) {
-			return []string{".version", "other.txt"}, nil
+			return []string{".version", "other.txt", ".version"}, nil
 		},
 		StageFilesFn: func(ctx context.Context, files ...string) error {
 			stagedFiles = files
@@ -965,8 +968,7 @@ func TestTagManagerPlugin_CommitChanges_Deduplication(t *testing.T) {
 	tm := NewTagManagerWithOps(cfg, nil, mockCommitOps)
 
 	version := semver.SemVersion{Major: 1, Minor: 0, Patch: 0}
-	// extraFiles includes .version, which also appears in auto-detected files
-	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, []string{".version"})
+	_, err := tm.CommitChanges([]TemplateData{tm.TemplateData(version)}, nil)
 	if err != nil {
 		t.Errorf("CommitChanges() error = %v", err)
 	}
