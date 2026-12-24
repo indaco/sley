@@ -14,6 +14,7 @@ type MockGitCommitOperations struct {
 	// HasStagedChangesFn unset means that changes are staged.
 	HasStagedChangesFn func(ctx context.Context) (bool, error)
 	HidesChangesFn     func(ctx context.Context, path string) bool
+	IgnoresFileFn      func(ctx context.Context, path string) bool
 }
 
 // Verify MockGitCommitOperations implements core.GitCommitOperations.
@@ -54,4 +55,9 @@ func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, e
 // HidesChanges implements core.GitCommitOperations.
 func (m *MockGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
 	return m.HidesChangesFn != nil && m.HidesChangesFn(ctx, path)
+}
+
+// IgnoresFile implements core.GitCommitOperations.
+func (m *MockGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
+	return m.IgnoresFileFn != nil && m.IgnoresFileFn(ctx, path)
 }

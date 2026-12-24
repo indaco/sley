@@ -38,3 +38,13 @@ func TestMockGitCommitOperations_HidesChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestMockGitCommitOperations_IgnoresFile(t *testing.T) {
+	mock := &MockGitCommitOperations{IgnoredFiles: []string{".version"}}
+
+	for path, want := range map[string]bool{".version": true, "other": false} {
+		if got := mock.IgnoresFile(t.Context(), path); got != want {
+			t.Errorf("%s: got %v, want %v", path, got, want)
+		}
+	}
+}

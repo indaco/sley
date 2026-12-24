@@ -145,6 +145,9 @@ type GitCommitOperations interface {
 	HasStagedChanges(ctx context.Context) (bool, error)
 	// HidesChanges reports whether an index bit makes git ignore changes to path.
 	HidesChanges(ctx context.Context, path string) bool
+
+	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+	IgnoresFile(ctx context.Context, path string) bool
 }
 
 // GitCommitReader reads git commit information.

@@ -58,13 +58,17 @@ func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
 	}{
 		{
 			name: "default template", modified: []string{"web/.version", "api/.version"}, extra: []string{"api/.version", "web/.version"},
-			wantStaged: []string{"api/.version", "web/.version"}, wantMessage: "chore(release): api/v1.0.6, web/v2.0.6",
+			wantStaged: []string{"api/.version", "web/.version"}, wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6",
 		},
 		{
 			name: "custom template", template: "release {module_path} {version}", extra: []string{"api/.version"},
 			wantStaged: []string{"api/.version"}, wantMessage: "release api, web 1.0.6, 2.0.6",
 		},
-		{name: "files are fully staged", wantMessage: "chore(release): api/v1.0.6, web/v2.0.6"},
+		{name: "files are fully staged", wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6"},
+		{
+			name: "default template set by the loader", template: "chore(release): {tag}",
+			wantMessage: "chore(release): 2 tags\n\napi/v1.0.6\nweb/v2.0.6",
+		},
 		{name: "nothing staged", extra: []string{"api/.version"}, nothingStaged: true, wantStaged: []string{"api/.version"}},
 		{name: "staged check fails", checkErr: checkErr},
 	}
@@ -100,6 +104,61 @@ func TestTagManagerPlugin_CommitChanges_Releases(t *testing.T) {
 			slices.Sort(staged)
 			if !slices.Equal(staged, tt.wantStaged) {
 				t.Errorf("staged: got %v, want %v", staged, tt.wantStaged)
+			}
+		})
+	}
+}
+
+func TestTagManagerPlugin_CommitChanges_SharedTag(t *testing.T) {
+	var message string
+	plugin := NewTagManagerWithOps(&Config{}, &MockGitTagOperations{}, &MockGitCommitOperations{
+		CommitFn: func(_ context.Context, msg string) error {
+			message = msg
+			return nil
+		},
+	})
+	shared := NewTemplateData(semver.SemVersion{Major: 1}, "v", "api")
+
+	if _, err := plugin.CommitChanges([]TemplateData{shared, shared}, nil); err != nil {
+		t.Fatalf("CommitChanges: %v", err)
+	}
+	if want := "chore(release): v1.0.0"; message != want {
+		t.Errorf("message: got %q, want %q", message, want)
+	}
+}
+
+func TestTagManagerPlugin_CheckUnmerged(t *testing.T) {
+	statusErr := errors.New("unmerged path a")
+	plugin := NewTagManagerWithOps(&Config{}, &MockGitTagOperations{}, &MockGitCommitOperations{
+		GetModifiedFilesFn: func(context.Context) ([]string, error) { return nil, statusErr },
+	})
+
+	if err := plugin.CheckUnmerged(); !errors.Is(err, statusErr) {
+		t.Errorf("got %v, want %v", err, statusErr)
+	}
+}
+
+func TestOSGitCommitOperations_IgnoresFile(t *testing.T) {
+	for name, tt := range map[string]struct {
+		script string
+		want   bool
+	}{
+		"ignored":     {script: "exit 0", want: true},
+		"not ignored": {script: "exit 1"},
+		"git error":   {script: "exit 128"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var gotArgs []string
+			ops := createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				gotArgs = args
+				return exec.CommandContext(ctx, "sh", "-c", tt.script)
+			})
+
+			if got := ops.IgnoresFile(t.Context(), "web/.version"); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+			if want := []string{"check-ignore", "-q", "--", "web/.version"}; !slices.Equal(gotArgs, want) {
+				t.Errorf("args: got %v, want %v", gotArgs, want)
 			}
 		})
 	}
@@ -194,5 +253,24 @@ func TestOSGitCommitOperations_HidesChanges(t *testing.T) {
 				t.Errorf("args: got %v, want %v", gotArgs, want)
 			}
 		})
+	}
+}
+
+func TestTagManagerPlugin_FileChecks(t *testing.T) {
+	is := func(want string) func(context.Context, string) bool {
+		return func(_ context.Context, path string) bool { return path == want }
+	}
+	plugin := NewTagManagerWithOps(&Config{}, &MockGitTagOperations{}, &MockGitCommitOperations{
+		HidesChangesFn: is("hidden"),
+		IgnoresFileFn:  is("ignored"),
+	})
+
+	for _, path := range []string{"hidden", "ignored"} {
+		if got := plugin.HidesChanges(path); got != (path == "hidden") {
+			t.Errorf("HidesChanges(%s): got %v", path, got)
+		}
+		if got := plugin.IgnoresFile(path); got != (path == "ignored") {
+			t.Errorf("IgnoresFile(%s): got %v", path, got)
+		}
 	}
 }

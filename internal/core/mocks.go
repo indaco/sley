@@ -483,6 +483,7 @@ type MockGitCommitOperations struct {
 	ModifiedFiles []string
 	NothingStaged bool
 	HiddenFiles   []string
+	IgnoredFiles  []string
 
 	// Call tracking
 	StagedFiles      []string
@@ -532,6 +533,12 @@ func (m *MockGitCommitOperations) HidesChanges(ctx context.Context, path string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Contains(m.HiddenFiles, path)
+}
+
+func (m *MockGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.IgnoredFiles, path)
 }
 
 func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {

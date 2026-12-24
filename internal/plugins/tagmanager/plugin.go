@@ -3,6 +3,7 @@ package tagmanager
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/semver"
@@ -41,6 +42,15 @@ type TagManager interface {
 
 	// HidesChanges reports whether git ignores changes to path.
 	HidesChanges(path string) bool
+
+	// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+	IgnoresFile(path string) bool
+
+	// CheckUnmerged returns an error when the index has an unmerged path.
+	CheckUnmerged() error
+
+	// ShouldCreateTag reports whether a release of this version gets a tag.
+	ShouldCreateTag(version semver.SemVersion) bool
 
 	// CommitChanges stages modified files and makes one commit for all releases.
 	// It reports false when there is nothing to commit.
@@ -90,6 +100,8 @@ type Config struct {
 	CommitMessageTemplate string
 }
 
+const defaultCommitTemplate = "chore(release): {tag}"
+
 // DefaultConfig returns the default tag manager configuration.
 func DefaultConfig() *Config {
 	return &Config{
@@ -102,7 +114,7 @@ func DefaultConfig() *Config {
 		Sign:                  false,
 		SigningKey:            "",
 		MessageTemplate:       "Release {version}",
-		CommitMessageTemplate: "chore(release): {tag}",
+		CommitMessageTemplate: defaultCommitTemplate,
 	}
 }
 
@@ -295,6 +307,17 @@ func (p *TagManagerPlugin) HidesChanges(path string) bool {
 	return p.commitOps.HidesChanges(context.TODO(), path)
 }
 
+// IgnoresFile reports whether an ignore rule keeps path out of a commit.
+func (p *TagManagerPlugin) IgnoresFile(path string) bool {
+	return p.commitOps.IgnoresFile(context.TODO(), path)
+}
+
+// CheckUnmerged returns an error when the index has an unmerged path.
+func (p *TagManagerPlugin) CheckUnmerged() error {
+	_, err := p.commitOps.GetModifiedFiles(context.TODO())
+	return err
+}
+
 // CommitChanges stages modified files and makes one commit for all releases.
 // It detects modified files via git status plus any explicitly provided extraFiles,
 // then commits with a message formatted from the CommitMessageTemplate.
@@ -333,10 +356,15 @@ func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, extraFiles []s
 	// Format commit message using template
 	template := p.config.CommitMessageTemplate
 	if template == "" {
-		template = "chore(release): {tag}"
+		template = defaultCommitTemplate
 	}
 	data := JoinTemplateData(releases)
 	message := FormatMessage(template, data)
+	// Many tags make a long subject, and a commit-msg hook can refuse it. The
+	// loader sets the default, so an equal template is not a custom one.
+	if tags := distinctTags(releases); template == defaultCommitTemplate && len(tags) > 1 {
+		message = fmt.Sprintf("chore(release): %d tags\n\n%s", len(tags), strings.Join(tags, "\n"))
+	}
 
 	// Create commit
 	if err := p.commitOps.Commit(ctx, message); err != nil {
@@ -344,6 +372,15 @@ func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, extraFiles []s
 	}
 
 	return true, nil
+}
+
+// distinctTags returns the tag names of the releases, each one time.
+func distinctTags(releases []TemplateData) []string {
+	tags := make([]string, 0, len(releases))
+	for i := range releases {
+		tags = append(tags, releases[i].Tag)
+	}
+	return deduplicateStrings(tags)
 }
 
 // deduplicateStrings removes duplicate strings while preserving order.
@@ -370,6 +407,11 @@ func (p *TagManagerPlugin) GetConfig() *Config {
 // SetPrefix temporarily overrides the tag prefix for per-module configuration.
 func (p *TagManagerPlugin) SetPrefix(prefix string) {
 	p.config.Prefix = prefix
+}
+
+// SetTagPrereleases temporarily overrides pre-release tagging for a module.
+func (p *TagManagerPlugin) SetTagPrereleases(enabled bool) {
+	p.config.TagPrereleases = enabled
 }
 
 // SetModulePath sets the value of {module_path} in message templates.

@@ -3,6 +3,7 @@ package bump
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/indaco/sley/internal/operations"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/changeloggenerator"
+	"github.com/indaco/sley/internal/plugins/dependencycheck"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
@@ -62,6 +64,8 @@ func TestCommitAndTagReleases(t *testing.T) {
 	two := []release{moduleRelease("api", 1), moduleRelease("web", 2)}
 	three := []release{moduleRelease("api", 1), moduleRelease("web", 2), moduleRelease("cli", 3)}
 	commitErr := errors.New("hook refused")
+	pre := moduleRelease("api", 1)
+	pre.version.PreRelease = "rc.1"
 
 	tests := []struct {
 		name        string
@@ -76,23 +80,26 @@ func TestCommitAndTagReleases(t *testing.T) {
 		wantErr     string
 		failed      []string
 		hidden      string
+		ignored     string
+		silent      bool
+		prereleases bool
 		wantOutput  string
 	}{
 		{
 			name: "two modules", releases: two,
-			wantCommits: []string{"chore(release): api/v1.0.0, web/v2.0.0"},
+			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
 			wantTags:    []string{"api/v1.0.0", "web/v2.0.0"},
 		},
 		{
 			name: "equal tag names that are not adjacent", prefix: "v",
 			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 2), moduleRelease("cli", 1)},
-			wantCommits: []string{"chore(release): v1.0.0, v2.0.0"},
+			wantCommits: []string{"chore(release): 2 tags\n\nv1.0.0\nv2.0.0"},
 			wantTags:    []string{"v1.0.0", "v2.0.0"},
 		},
-		{name: "commit error", releases: two, commitErr: commitErr, wantErr: "failed to commit release changes"},
+		{name: "commit error", releases: two, commitErr: commitErr, failed: []string{"docs"}, wantErr: "failed to commit release changes"},
 		{
 			name: "error of the middle tag", releases: three, failTag: "web/v2.0.0",
-			wantCommits: []string{"chore(release): api/v1.0.0, web/v2.0.0, cli/v3.0.0"},
+			wantCommits: []string{"chore(release): 3 tags\n\napi/v1.0.0\nweb/v2.0.0\ncli/v3.0.0"},
 			wantTags:    []string{"api/v1.0.0", "cli/v3.0.0"},
 			wantErr:     "failed to create tag web/v2.0.0",
 		},
@@ -101,7 +108,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 		{name: "nothing staged", releases: two, nothing: true, wantTags: []string{"api/v1.0.0", "web/v2.0.0"}},
 		{
 			name: "module with an error", releases: two, failed: []string{"docs", "cli"},
-			wantCommits: []string{"chore(release): api/v1.0.0, web/v2.0.0"},
+			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
 			wantTags:    []string{"api/v1.0.0", "web/v2.0.0"},
 			wantOutput:  "no tag of their own: docs, cli",
 		},
@@ -115,8 +122,44 @@ func TestCommitAndTagReleases(t *testing.T) {
 			wantCommits: []string{"chore(release): api/v1.0.0"},
 			wantTags:    []string{"api/v1.0.0"},
 			wantErr:     "no tag for web/.version: git ignores changes",
+			wantOutput:  "no tag of their own: web/.version",
 		},
 		{name: "git ignores changes to all files", releases: two[1:], hidden: "web/.version", wantErr: "no tag for web/.version"},
+		{
+			// The commit has the old version of web, so the shared tag is wrong.
+			name: "hidden file with a shared tag", prefix: "v", hidden: "web/.version",
+			releases:    []release{moduleRelease("api", 1), moduleRelease("web", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantErr:     "no tag for web/.version",
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "ignored file", releases: two, ignored: "web/.version",
+			wantCommits: []string{"chore(release): api/v1.0.0"},
+			wantTags:    []string{"api/v1.0.0"},
+			wantErr:     "no tag for web/.version: git ignores this file",
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{
+			name: "ignored file with a shared tag", prefix: "v", ignored: "web/.version",
+			releases:    []release{moduleRelease("web", 1), moduleRelease("api", 1)},
+			wantCommits: []string{"chore(release): v1.0.0"},
+			wantTags:    []string{"v1.0.0"},
+			wantErr:     "no tag for web/.version",
+			wantOutput:  "no tag of their own: web/.version",
+		},
+		{name: "pre-release", releases: []release{pre}, hidden: "api/.version"},
+		{
+			name: "pre-release with tags", releases: []release{pre}, prereleases: true,
+			wantCommits: []string{"chore(release): api/v1.0.0-rc.1"},
+			wantTags:    []string{"api/v1.0.0-rc.1"},
+		},
+		{
+			name: "silent", releases: two, silent: true,
+			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
+			wantTags:    []string{"api/v1.0.0", "web/v2.0.0"},
+		},
+		{name: "silent with nothing to commit", releases: two, silent: true, nothing: true, wantTags: []string{"api/v1.0.0", "web/v2.0.0"}},
 	}
 
 	for _, tt := range tests {
@@ -127,13 +170,14 @@ func TestCommitAndTagReleases(t *testing.T) {
 			}
 			rec := &releaseRecorder{}
 			registry, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{
-				Enabled: true, AutoCreate: !tt.disabled, Annotate: true, Prefix: prefix,
+				Enabled: true, AutoCreate: !tt.disabled, Annotate: true, Prefix: prefix, TagPrereleases: tt.prereleases,
 			}, rec, tt.commitErr, tt.failTag, !tt.nothing)
 			commitOps.HidesChangesFn = func(_ context.Context, path string) bool { return path == tt.hidden }
+			commitOps.IgnoresFileFn = func(_ context.Context, path string) bool { return path == tt.ignored }
 
 			var err error
 			output, captureErr := testutils.CaptureStdout(func() {
-				err = commitAndTagReleases(registry, tt.releases, tt.failed...)
+				err = commitAndTagReleases(registry, tt.releases, releaseReport{failed: tt.failed, silent: tt.silent})
 			})
 			if captureErr != nil {
 				t.Fatalf("CaptureStdout: %v", captureErr)
@@ -151,16 +195,25 @@ func TestCommitAndTagReleases(t *testing.T) {
 			if !strings.Contains(output, tt.wantOutput) {
 				t.Errorf("output: got %q, want %q", output, tt.wantOutput)
 			}
-			if tt.wantOutput == "" && strings.Contains(output, "no tag of their own") {
-				t.Errorf("got a module warning in %q", output)
-			}
-			if got := strings.Contains(output, "Committed release changes"); got != (tt.wantCommits != nil) {
-				t.Errorf("commit message shown: got %v, want %v, output %q", got, tt.wantCommits != nil, output)
-			}
+			wantWarning := tt.failed != nil && tt.wantCommits != nil || strings.Contains(tt.wantOutput, "no tag of their own")
+			assertReleaseOutput(t, output, wantWarning, tt.wantCommits != nil && !tt.silent, tt.silent)
 			if got := plugin.GetConfig().Prefix; got != prefix {
 				t.Errorf("prefix: got %q, want %q", got, prefix)
 			}
 		})
+	}
+}
+
+func assertReleaseOutput(t *testing.T, output string, wantWarning, wantCommitLine, silent bool) {
+	t.Helper()
+	if got := strings.Contains(output, "no tag of their own"); got != wantWarning {
+		t.Errorf("module warning: got %v, want %v, output %q", got, wantWarning, output)
+	}
+	if got := strings.Contains(output, "Committed release changes"); got != wantCommitLine {
+		t.Errorf("commit message shown: got %v, output %q", got, output)
+	}
+	if silent && output != "" {
+		t.Errorf("output: got %q, want none", output)
 	}
 }
 
@@ -180,7 +233,7 @@ func TestCommitAndTagReleases_BadModuleConfig(t *testing.T) {
 	err := commitAndTagReleases(registry, []release{
 		{version: semver.SemVersion{Major: 2}, path: "web/.version", cfg: &config.Config{}},
 		{version: semver.SemVersion{Major: 1}, path: "api/.version", cfg: &config.Config{}},
-	})
+	}, releaseReport{})
 
 	if err == nil || !strings.Contains(err.Error(), "web/.version") {
 		t.Errorf("error: got %v, want it to name web/.version", err)
@@ -211,7 +264,7 @@ func TestRunPerModulePostBump_Release(t *testing.T) {
 
 	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{
 		result("api", "1.0.1"), result("web", "bad"), failed, result("cli", "1.0.1"),
-	}, registry, nil, op, "patch", true)
+	}, registry, nil, op, "patch", true, false)
 
 	// The module error must not hide the tag error.
 	for _, want := range []string{"1 module(s) had post-bump errors: module web", "failed to create tag cli/v1.0.1"} {
@@ -219,7 +272,7 @@ func TestRunPerModulePostBump_Release(t *testing.T) {
 			t.Errorf("error: got %v, want %q", err, want)
 		}
 	}
-	if want := []string{"chore(release): api/v1.0.1, cli/v1.0.1"}; !slices.Equal(rec.commits, want) {
+	if want := []string{"chore(release): 2 tags\n\napi/v1.0.1\ncli/v1.0.1"}; !slices.Equal(rec.commits, want) {
 		t.Errorf("commits: got %v, want %v", rec.commits, want)
 	}
 	if want := []string{"api/v1.0.1"}; !slices.Equal(rec.tags, want) {
@@ -252,7 +305,7 @@ func TestCommitAndTagReleases_ModuleConfigBreaksAfterCommit(t *testing.T) {
 		t.Fatalf("failed to register tag manager: %v", err)
 	}
 
-	err := commitAndTagReleases(registry, []release{{version: semver.SemVersion{Major: 1}, path: "api/.version", cfg: &config.Config{}}})
+	err := commitAndTagReleases(registry, []release{{version: semver.SemVersion{Major: 1}, path: "api/.version", cfg: &config.Config{}}}, releaseReport{})
 
 	if err == nil || !strings.Contains(err.Error(), "api/.version") {
 		t.Errorf("error: got %v, want it to name api/.version", err)
@@ -307,3 +360,86 @@ type failingChangelogGenerator struct {
 }
 
 func (f *failingChangelogGenerator) GenerateForVersion(_, _, _ string) error { return f.err }
+
+func TestSyncedFiles(t *testing.T) {
+	files := []dependencycheck.FileConfig{{Path: "package.json"}}
+	tests := []struct {
+		name   string
+		config *dependencycheck.Config
+		want   []string
+	}{
+		{name: "no plugin"},
+		{name: "disabled", config: &dependencycheck.Config{AutoSync: true, Files: files}},
+		{name: "auto-sync off", config: &dependencycheck.Config{Enabled: true, Files: files}},
+		{name: "auto-sync on", config: &dependencycheck.Config{Enabled: true, AutoSync: true, Files: files}, want: []string{"package.json"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := plugins.NewPluginRegistry()
+			if tt.config != nil {
+				if err := registry.RegisterDependencyChecker(dependencycheck.NewDependencyChecker(tt.config)); err != nil {
+					t.Fatalf("failed to register dependency checker: %v", err)
+				}
+			}
+			if got := syncedFiles(registry); !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// In silent mode the warning goes to stderr, so it is not lost.
+func TestPrintCommitResult_SilentWarning(t *testing.T) {
+	stderr := os.Stderr
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("Pipe: %v", err)
+	}
+	os.Stderr = write
+	printCommitResult(true, nil, []string{"web"}, true)
+	os.Stderr = stderr
+	if err := write.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	got, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if want := "no tag of their own: web"; !strings.Contains(string(got), want) {
+		t.Errorf("stderr: got %q, want %q", got, want)
+	}
+}
+
+func TestValidateTagAvailable_PreWriteChecks(t *testing.T) {
+	stable := semver.SemVersion{Major: 1}
+	pre := semver.SemVersion{Major: 1, PreRelease: "rc.1"}
+	unmerged := errors.New("unmerged path shared")
+
+	tests := []struct {
+		name    string
+		version semver.SemVersion
+		hidden  bool
+		status  error
+		want    string
+	}{
+		{name: "clean", version: stable},
+		{name: "hidden file", version: stable, hidden: true, want: "git ignores changes to this file"},
+		{name: "unmerged path", version: stable, status: unmerged, want: "unmerged path shared"},
+		{name: "pre-release has no check", version: pre, hidden: true, status: unmerged},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			registry, _, commitOps := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
+			commitOps.HidesChangesFn = func(context.Context, string) bool { return tt.hidden }
+			commitOps.GetModifiedFilesFn = func(context.Context) ([]string, error) { return nil, tt.status }
+
+			err := validateTagAvailable(registry, tt.version, ".version", nil)
+
+			if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

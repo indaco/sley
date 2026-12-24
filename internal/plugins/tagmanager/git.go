@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -254,6 +255,15 @@ func (g *OSGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, err
 }
 
 func (g *OSGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
+	if g.hasHiddenBit(ctx, path) {
+		return true
+	}
+	// The bit can be on the target of a symbolic link.
+	target, err := filepath.EvalSymlinks(path)
+	return err == nil && target != path && g.hasHiddenBit(ctx, target)
+}
+
+func (g *OSGitCommitOperations) hasHiddenBit(ctx context.Context, path string) bool {
 	out, err := g.execCommandContext(ctx, "git", "ls-files", "-v", "--", ":(literal)"+path).Output()
 	// git fails for a path outside the repository. No index bit applies there.
 	if err != nil || len(out) == 0 {
@@ -261,6 +271,12 @@ func (g *OSGitCommitOperations) HidesChanges(ctx context.Context, path string) b
 	}
 	// A lowercase tag is "assume unchanged". "S" is "skip worktree".
 	return out[0] == 'S' || unicode.IsLower(rune(out[0]))
+}
+
+// IgnoresFile reports whether an ignore rule keeps path out of a commit. A
+// tracked file is not ignored.
+func (g *OSGitCommitOperations) IgnoresFile(ctx context.Context, path string) bool {
+	return g.execCommandContext(ctx, "git", "check-ignore", "-q", "--", path).Run() == nil
 }
 
 func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {
@@ -316,12 +332,18 @@ func (g *OSGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]string,
 		return nil, fmt.Errorf("git status failed: %w", err)
 	}
 
-	return statusPathspecs(stdout.String()), nil
+	return statusPathspecs(stdout.String())
+}
+
+// isUnmerged reports a status with a merge conflict. git add takes such a file,
+// with its conflict markers, as resolved.
+func isUnmerged(x, y byte) bool {
+	return x == 'U' || y == 'U' || (x == y && (x == 'A' || x == 'D'))
 }
 
 // statusPathspecs reads the output of "git status --porcelain -z". Each entry
 // is "XY path", and X is a space for a change that is not staged.
-func statusPathspecs(output string) []string {
+func statusPathspecs(output string) ([]string, error) {
 	files := []string{}
 	// The paths start at the repo root and are not patterns
 	add := func(path string) { files = append(files, ":(top,literal)"+path) }
@@ -332,6 +354,9 @@ func statusPathspecs(output string) []string {
 			continue
 		}
 		x, y, path := fields[i][0], fields[i][1], fields[i][3:]
+		if isUnmerged(x, y) {
+			return nil, fmt.Errorf("unmerged path %s: resolve the merge conflict first", path)
+		}
 		// git add cannot find a path that is deleted in the index
 		if x != 'D' || y != ' ' {
 			add(path)
@@ -343,7 +368,7 @@ func statusPathspecs(output string) []string {
 			}
 		}
 	}
-	return files
+	return files, nil
 }
 
 // defaultGitTagOps is the default git tag operations instance used by package-level functions.

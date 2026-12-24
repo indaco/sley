@@ -97,7 +97,7 @@ func runMultiModuleBump(
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks)
+	return runPerModulePostBump(ctx, results, registry, cfg, operation, string(bumpType), skipHooks, quiet || format == "json")
 }
 
 // markRestored reports the module at path as not written.
@@ -114,7 +114,7 @@ func markRestored(results []workspace.ExecutionResult, path string) {
 // runPerModulePostBump executes post-bump actions and extension hooks
 // sequentially for each successfully bumped module, then makes one release commit
 // and tags the modules that had no error.
-func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks bool) error {
+func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks, silent bool) error {
 	var postBumpErrors []error
 	var releases []release
 	var failed []string
@@ -135,7 +135,7 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 	if len(postBumpErrors) > 0 {
 		moduleErr = fmt.Errorf("%d module(s) had post-bump errors: %w", len(postBumpErrors), postBumpErrors[0])
 	}
-	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, failed...))
+	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, releaseReport{failed: failed, silent: silent}))
 }
 
 // postBumpForModule runs post-bump actions and extension hooks for a single module.
@@ -171,6 +171,7 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, re
 		path:     result.Module.Path,
 		file:     result.Module.Path,
 		cfg:      effectiveCfg,
+		module:   result.Module.Name,
 	}, nil
 }
 

@@ -44,6 +44,11 @@ func (m *mockTagManager) TemplateData(v semver.SemVersion) tagmanager.TemplateDa
 	return tagmanager.NewTemplateData(v, "v", "")
 }
 func (m *mockTagManager) HidesChanges(string) bool { return false }
+func (m *mockTagManager) IgnoresFile(string) bool  { return false }
+func (m *mockTagManager) CheckUnmerged() error     { return nil }
+func (m *mockTagManager) ShouldCreateTag(semver.SemVersion) bool {
+	return true
+}
 func (m *mockTagManager) CommitChanges(_ []tagmanager.TemplateData, _ []string) (bool, error) {
 	return true, nil
 }
