@@ -143,6 +143,8 @@ type GitCommitOperations interface {
 	GetModifiedFiles(ctx context.Context) ([]string, error)
 	// HasStagedChanges reports whether the index differs from HEAD.
 	HasStagedChanges(ctx context.Context) (bool, error)
+	// HidesChanges reports whether an index bit makes git ignore changes to path.
+	HidesChanges(ctx context.Context, path string) bool
 }
 
 // GitCommitReader reads git commit information.

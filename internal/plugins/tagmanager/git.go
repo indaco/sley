@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode"
 
 	"github.com/indaco/sley/internal/core"
 )
@@ -250,6 +251,16 @@ func (g *OSGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, err
 		return false, fmt.Errorf("%s: %w", stderrMsg, err)
 	}
 	return false, fmt.Errorf("git diff failed: %w", err)
+}
+
+func (g *OSGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
+	out, err := g.execCommandContext(ctx, "git", "ls-files", "-v", "--", ":(literal)"+path).Output()
+	// git fails for a path outside the repository. No index bit applies there.
+	if err != nil || len(out) == 0 {
+		return false
+	}
+	// A lowercase tag is "assume unchanged". "S" is "skip worktree".
+	return out[0] == 'S' || unicode.IsLower(rune(out[0]))
 }
 
 func (g *OSGitCommitOperations) StageFiles(ctx context.Context, files ...string) error {

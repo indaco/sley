@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -481,6 +482,7 @@ type MockGitCommitOperations struct {
 	// Response values
 	ModifiedFiles []string
 	NothingStaged bool
+	HiddenFiles   []string
 
 	// Call tracking
 	StagedFiles      []string
@@ -524,6 +526,12 @@ func (m *MockGitCommitOperations) GetModifiedFiles(ctx context.Context) ([]strin
 		return nil, m.GetModifiedErr
 	}
 	return m.ModifiedFiles, nil
+}
+
+func (m *MockGitCommitOperations) HidesChanges(ctx context.Context, path string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.HiddenFiles, path)
 }
 
 func (m *MockGitCommitOperations) HasStagedChanges(ctx context.Context) (bool, error) {

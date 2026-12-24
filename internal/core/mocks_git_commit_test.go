@@ -28,3 +28,13 @@ func TestMockGitCommitOperations_HasStagedChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestMockGitCommitOperations_HidesChanges(t *testing.T) {
+	mock := &MockGitCommitOperations{HiddenFiles: []string{".version"}}
+
+	for path, want := range map[string]bool{".version": true, "other": false} {
+		if got := mock.HidesChanges(t.Context(), path); got != want {
+			t.Errorf("%s: got %v, want %v", path, got, want)
+		}
+	}
+}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,6 +201,89 @@ func TestRegression_BumpAllRelease_MergeInProgress(t *testing.T) {
 		{"parents of HEAD", gitOutput(t, dir, "rev-parse", "HEAD^1", "HEAD^2"), parents},
 		{"tags on HEAD", gitOutput(t, dir, "tag", "--points-at", "HEAD"), "api/v1.0.1\nweb/v2.0.1"},
 		{"status", gitOutput(t, dir, "status", "--porcelain"), ""},
+	} {
+		if check.got != check.want {
+			t.Errorf("%s: got %q, want %q", check.what, check.got, check.want)
+		}
+	}
+}
+
+const releaseWorkspaceCfg = "plugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n    prefix: \"{module_path}/v\"\n" +
+	"workspace:\n  discovery:\n    enabled: true\n  versioning: independent\n"
+
+func releaseWorkspaceFiles() map[string]string {
+	return map[string]string{
+		".sley.yaml":     releaseWorkspaceCfg,
+		"api/.version":   "1.0.0\n",
+		"api/.sley.yaml": "path: .version\n",
+		"web/.version":   "2.0.0\n",
+		"web/.sley.yaml": "path: .version\n",
+	}
+}
+
+// git does not show the change of a file with one of these bits. A tag on a
+// commit with the old version is wrong.
+func TestRegression_BumpAllRelease_HiddenVersionFile(t *testing.T) {
+	rows := []struct {
+		name string
+		bit  string
+		args []string
+		tags string
+	}{
+		{name: "assume unchanged in a run with many modules", bit: "--assume-unchanged", args: []string{"--all"}, tags: "api/v1.0.1"},
+		{name: "skip worktree in a run with many modules", bit: "--skip-worktree", args: []string{"--all"}, tags: "api/v1.0.1"},
+		{name: "one module", bit: "--assume-unchanged", args: []string{"--module", "web"}, tags: ""},
+	}
+
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			initTagPrefixRepo(t, dir, releaseWorkspaceFiles())
+			gitOutput(t, dir, "update-index", tt.bit, "web/.version")
+
+			out, err := runSley(t, dir, append([]string{"bump", "patch"}, tt.args...)...)
+			if err == nil {
+				t.Errorf("got exit 0, want an error, output: %s", out)
+			}
+			if !strings.Contains(fmt.Sprint(out, err), "git ignores changes to") {
+				t.Errorf("error does not name the cause: %s %v", out, err)
+			}
+			if got := gitOutput(t, dir, "tag", "--list"); got != tt.tags {
+				t.Errorf("tags: got %q, want %q", got, tt.tags)
+			}
+		})
+	}
+}
+
+// The release commit takes all modified files, also those of a module that
+// failed. The output must say so.
+func TestRegression_BumpAllRelease_ModuleWithError(t *testing.T) {
+	ext, dir := t.TempDir(), t.TempDir()
+	for name, content := range map[string]string{
+		"extension.yaml": "name: ext\nversion: 1.0.0\ndescription: d\nauthor: a\n" +
+			"repository: https://github.com/test/test\nentry: hook.sh\nhooks: [post-bump]\n",
+		"hook.sh": "#!/bin/sh\ncase \"$(cat)\" in\n*web*) echo partial > '" + dir + "/web/partial'; echo '{\"success\": false, \"message\": \"boom\"}' ;;\n" +
+			"*) echo '{\"success\": true}' ;;\nesac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(ext, name), []byte(content), 0o755); err != nil {
+			t.Fatalf("failed to write %s: %v", name, err)
+		}
+	}
+	files := releaseWorkspaceFiles()
+	files[".sley.yaml"] += "extensions:\n  - name: ext\n    path: \"" + ext + "\"\n    enabled: true\n"
+	initTagPrefixRepo(t, dir, files)
+
+	out, err := runSley(t, dir, "bump", "patch", "--all")
+	if err == nil {
+		t.Errorf("got exit 0, want an error, output: %s", out)
+	}
+	if want := "no tag of their own: web. The release commit can include their files"; !strings.Contains(out, want) {
+		t.Errorf("got output %q, want %q", out, want)
+	}
+	for _, check := range []struct{ what, got, want string }{
+		{"files of HEAD", gitOutput(t, dir, "show", "--name-only", "--format=", "HEAD"), "api/.version\nweb/.version\nweb/partial"},
+		{"tags", gitOutput(t, dir, "tag", "--list"), "api/v1.0.1"},
 	} {
 		if check.got != check.want {
 			t.Errorf("%s: got %q, want %q", check.what, check.got, check.want)

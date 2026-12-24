@@ -174,7 +174,8 @@ func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemV
 // commitAndTagReleases makes one commit for all releases, then creates their tags.
 // The commit takes all modified files, so it cannot run once for each module.
 // A tag error does not stop the other tags.
-func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release) error {
+// failed names the modules that had an error and have no release.
+func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, failed ...string) error {
 	tm := registry.GetTagManager()
 	if tm == nil || !tm.IsAutoCreateEnabled() {
 		return nil
@@ -187,6 +188,11 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release) 
 		files  []string
 	)
 	for _, r := range releases {
+		// The commit cannot have the new version, so a tag would be wrong.
+		if r.path != "" && tm.HidesChanges(r.path) {
+			errs = append(errs, fmt.Errorf("no tag for %s: git ignores changes to this file (assume-unchanged or skip-worktree)", r.path))
+			continue
+		}
 		restorePrefix, err := applyModuleTagPrefix(tm, r.path, r.cfg)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to set the tag prefix for %s: %w", r.path, err))
@@ -211,6 +217,11 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release) 
 	if committed {
 		versions := tagmanager.JoinTemplateData(data).Version
 		printer.PrintFaint(fmt.Sprintf("Committed release changes for %s", printer.Info(versions)))
+		if len(failed) > 0 {
+			printer.PrintWarning(fmt.Sprintf("Modules with errors have no tag of their own: %s. The release commit can include their files", strings.Join(failed, ", ")))
+		}
+	} else {
+		printer.PrintFaint("Nothing to commit: tags go on the current commit")
 	}
 
 	// Modules of this run can share a tag.

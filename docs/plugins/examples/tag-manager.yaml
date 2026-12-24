@@ -22,8 +22,12 @@ plugins:
     # Used when auto-create is true to format the commit message before tagging.
     # Available placeholders: {version}, {tag}, {prefix}, {module_path}, {date},
     #                         {major}, {minor}, {patch}, {prerelease}, {build}
-    # With "bump --all", one commit covers all modules, and each placeholder has
-    # the distinct values of the modules, joined with ", ".
+    # With a bump of more than one module (--all, --modules, --pattern), one
+    # commit covers all modules. Each placeholder has the distinct non-empty values
+    # of the modules, joined with ", ". Use {version}, not {major}.{minor}.{patch}.
+    # The default subject lists every tag. A commit-msg hook that limits the length
+    # of the subject can reject it. Then no tag is created. A template without
+    # placeholders prevents this.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)

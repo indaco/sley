@@ -43,6 +43,7 @@ func (m *mockTagManager) GetConfig() *tagmanager.Config                  { retur
 func (m *mockTagManager) TemplateData(v semver.SemVersion) tagmanager.TemplateData {
 	return tagmanager.NewTemplateData(v, "v", "")
 }
+func (m *mockTagManager) HidesChanges(string) bool { return false }
 func (m *mockTagManager) CommitChanges(_ []tagmanager.TemplateData, _ []string) (bool, error) {
 	return true, nil
 }

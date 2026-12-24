@@ -39,6 +39,9 @@ type TagManager interface {
 	// current prefix and module path.
 	TemplateData(version semver.SemVersion) TemplateData
 
+	// HidesChanges reports whether git ignores changes to path.
+	HidesChanges(path string) bool
+
 	// CommitChanges stages modified files and makes one commit for all releases.
 	// It reports false when there is nothing to commit.
 	CommitChanges(releases []TemplateData, extraFiles []string) (bool, error)
@@ -287,6 +290,11 @@ func (p *TagManagerPlugin) TemplateData(version semver.SemVersion) TemplateData 
 	return NewTemplateData(version, p.config.Prefix, p.modulePath)
 }
 
+// HidesChanges reports whether git ignores changes to path.
+func (p *TagManagerPlugin) HidesChanges(path string) bool {
+	return p.commitOps.HidesChanges(context.TODO(), path)
+}
+
 // CommitChanges stages modified files and makes one commit for all releases.
 // It detects modified files via git status plus any explicitly provided extraFiles,
 // then commits with a message formatted from the CommitMessageTemplate.
@@ -313,7 +321,7 @@ func (p *TagManagerPlugin) CommitChanges(releases []TemplateData, extraFiles []s
 		}
 	}
 
-	// The file list cannot tell this: it leaves out fully staged files.
+	// The file list cannot tell this: it can have files with no change to HEAD.
 	staged, err := p.commitOps.HasStagedChanges(ctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to check staged changes: %w", err)

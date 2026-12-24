@@ -165,3 +165,34 @@ func TestOSGitCommitOperations_Commit_ErrorOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestOSGitCommitOperations_HidesChanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		script string
+		want   bool
+	}{
+		{name: "normal entry", script: "echo 'H .version'"},
+		{name: "assume unchanged", script: "echo 'h .version'", want: true},
+		{name: "skip worktree", script: "echo 'S .version'", want: true},
+		{name: "untracked", script: "true"},
+		{name: "git error", script: "echo 'h .version'; exit 128"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotArgs []string
+			ops := createTestGitCommitOps(func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+				gotArgs = args
+				return exec.CommandContext(ctx, "sh", "-c", tt.script)
+			})
+
+			if got := ops.HidesChanges(t.Context(), "a[1]/.version"); got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+			if want := []string{"ls-files", "-v", "--", ":(literal)a[1]/.version"}; !slices.Equal(gotArgs, want) {
+				t.Errorf("args: got %v, want %v", gotArgs, want)
+			}
+		})
+	}
+}

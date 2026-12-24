@@ -26,8 +26,9 @@ type releaseRecorder struct {
 	messages []string
 }
 
-func newReleaseRegistry(t *testing.T, cfg *tagmanager.Config, rec *releaseRecorder, commitErr error, failTag string, staged bool) (*plugins.PluginRegistry, *tagmanager.TagManagerPlugin) {
+func newReleaseRegistry(t *testing.T, cfg *tagmanager.Config, rec *releaseRecorder, commitErr error, failTag string, staged bool) (*plugins.PluginRegistry, *tagmanager.TagManagerPlugin, *tagmanager.MockGitCommitOperations) {
 	t.Helper()
+	commitOps := &tagmanager.MockGitCommitOperations{}
 	plugin := newTestTagManagerPlugin(cfg, &tagmanager.MockGitTagOperations{
 		TagExistsFn: func(context.Context, string) (bool, error) { return false, nil },
 		CreateAnnotatedTagFn: func(_ context.Context, name, message string) error {
@@ -38,21 +39,20 @@ func newReleaseRegistry(t *testing.T, cfg *tagmanager.Config, rec *releaseRecord
 			rec.messages = append(rec.messages, message)
 			return nil
 		},
-	}, &tagmanager.MockGitCommitOperations{
-		HasStagedChangesFn: func(context.Context) (bool, error) { return staged, nil },
-		CommitFn: func(_ context.Context, msg string) error {
-			if commitErr != nil {
-				return commitErr
-			}
-			rec.commits = append(rec.commits, msg)
-			return nil
-		},
-	})
+	}, commitOps)
+	commitOps.HasStagedChangesFn = func(context.Context) (bool, error) { return staged, nil }
+	commitOps.CommitFn = func(_ context.Context, msg string) error {
+		if commitErr != nil {
+			return commitErr
+		}
+		rec.commits = append(rec.commits, msg)
+		return nil
+	}
 	registry := plugins.NewPluginRegistry()
 	if err := registry.RegisterTagManager(plugin); err != nil {
 		t.Fatalf("failed to register tag manager: %v", err)
 	}
-	return registry, plugin
+	return registry, plugin, commitOps
 }
 
 func TestCommitAndTagReleases(t *testing.T) {
@@ -74,6 +74,9 @@ func TestCommitAndTagReleases(t *testing.T) {
 		wantCommits []string
 		wantTags    []string
 		wantErr     string
+		failed      []string
+		hidden      string
+		wantOutput  string
 	}{
 		{
 			name: "two modules", releases: two,
@@ -96,6 +99,24 @@ func TestCommitAndTagReleases(t *testing.T) {
 		{name: "empty list"},
 		{name: "auto-create off", releases: two, disabled: true},
 		{name: "nothing staged", releases: two, nothing: true, wantTags: []string{"api/v1.0.0", "web/v2.0.0"}},
+		{
+			name: "module with an error", releases: two, failed: []string{"docs", "cli"},
+			wantCommits: []string{"chore(release): api/v1.0.0, web/v2.0.0"},
+			wantTags:    []string{"api/v1.0.0", "web/v2.0.0"},
+			wantOutput:  "no tag of their own: docs, cli",
+		},
+		{
+			name: "module with an error and no commit", releases: two, failed: []string{"docs"}, nothing: true,
+			wantTags:   []string{"api/v1.0.0", "web/v2.0.0"},
+			wantOutput: "Nothing to commit: tags go on the current commit",
+		},
+		{
+			name: "git ignores changes to one file", releases: two, hidden: "web/.version",
+			wantCommits: []string{"chore(release): api/v1.0.0"},
+			wantTags:    []string{"api/v1.0.0"},
+			wantErr:     "no tag for web/.version: git ignores changes",
+		},
+		{name: "git ignores changes to all files", releases: two[1:], hidden: "web/.version", wantErr: "no tag for web/.version"},
 	}
 
 	for _, tt := range tests {
@@ -105,13 +126,14 @@ func TestCommitAndTagReleases(t *testing.T) {
 				prefix = "{module_path}/v"
 			}
 			rec := &releaseRecorder{}
-			registry, plugin := newReleaseRegistry(t, &tagmanager.Config{
+			registry, plugin, commitOps := newReleaseRegistry(t, &tagmanager.Config{
 				Enabled: true, AutoCreate: !tt.disabled, Annotate: true, Prefix: prefix,
 			}, rec, tt.commitErr, tt.failTag, !tt.nothing)
+			commitOps.HidesChangesFn = func(_ context.Context, path string) bool { return path == tt.hidden }
 
 			var err error
 			output, captureErr := testutils.CaptureStdout(func() {
-				err = commitAndTagReleases(registry, tt.releases)
+				err = commitAndTagReleases(registry, tt.releases, tt.failed...)
 			})
 			if captureErr != nil {
 				t.Fatalf("CaptureStdout: %v", captureErr)
@@ -125,6 +147,12 @@ func TestCommitAndTagReleases(t *testing.T) {
 			}
 			if !slices.Equal(rec.tags, tt.wantTags) {
 				t.Errorf("tags: got %v, want %v", rec.tags, tt.wantTags)
+			}
+			if !strings.Contains(output, tt.wantOutput) {
+				t.Errorf("output: got %q, want %q", output, tt.wantOutput)
+			}
+			if tt.wantOutput == "" && strings.Contains(output, "no tag of their own") {
+				t.Errorf("got a module warning in %q", output)
 			}
 			if got := strings.Contains(output, "Committed release changes"); got != (tt.wantCommits != nil) {
 				t.Errorf("commit message shown: got %v, want %v, output %q", got, tt.wantCommits != nil, output)
@@ -147,7 +175,7 @@ func TestCommitAndTagReleases_BadModuleConfig(t *testing.T) {
 		}
 	}
 	rec := &releaseRecorder{}
-	registry, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "", true)
+	registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "", true)
 
 	err := commitAndTagReleases(registry, []release{
 		{version: semver.SemVersion{Major: 2}, path: "web/.version", cfg: &config.Config{}},
@@ -178,7 +206,7 @@ func TestRunPerModulePostBump_Release(t *testing.T) {
 	failed.Success = false
 
 	rec := &releaseRecorder{}
-	registry, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "cli/v1.0.1", true)
+	registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "cli/v1.0.1", true)
 	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
 	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{

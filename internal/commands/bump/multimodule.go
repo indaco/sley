@@ -117,6 +117,7 @@ func markRestored(results []workspace.ExecutionResult, path string) {
 func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks bool) error {
 	var postBumpErrors []error
 	var releases []release
+	var failed []string
 	for _, result := range results {
 		if !result.Success || result.Module == nil {
 			continue
@@ -124,6 +125,7 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 		rel, err := postBumpForModule(ctx, result, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks)
 		if err != nil {
 			postBumpErrors = append(postBumpErrors, err)
+			failed = append(failed, result.Module.Name)
 			continue
 		}
 		releases = append(releases, rel)
@@ -133,7 +135,7 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 	if len(postBumpErrors) > 0 {
 		moduleErr = fmt.Errorf("%d module(s) had post-bump errors: %w", len(postBumpErrors), postBumpErrors[0])
 	}
-	return errors.Join(moduleErr, commitAndTagReleases(registry, releases))
+	return errors.Join(moduleErr, commitAndTagReleases(registry, releases, failed...))
 }
 
 // postBumpForModule runs post-bump actions and extension hooks for a single module.
