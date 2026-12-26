@@ -15,7 +15,7 @@ import (
 )
 
 // recordingRegistry has a tag manager that writes each git write to the log.
-func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string) *plugins.PluginRegistry {
+func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, staged ...*[]string) *plugins.PluginRegistry {
 	t.Helper()
 	add := func(format string, args ...any) { *log = append(*log, fmt.Sprintf(format, args...)) }
 	plugin := newTestTagManagerPlugin(cfg, &tagmanager.MockGitTagOperations{
@@ -26,6 +26,12 @@ func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string) *plu
 	}, &tagmanager.MockGitCommitOperations{
 		GetModifiedFilesFn: func(context.Context) ([]string, error) { return []string{"f"}, nil },
 		CommitFn:           func(_ context.Context, msg string) error { add("commit %s", msg); return nil },
+		StageFilesFn: func(_ context.Context, files ...string) error {
+			for _, list := range staged {
+				*list = append(*list, files...)
+			}
+			return nil
+		},
 	})
 	registry := plugins.NewPluginRegistry()
 	if err := registry.RegisterTagManager(plugin); err != nil {
@@ -168,8 +174,8 @@ func TestApplyModuleTagConfig_NoRootSection(t *testing.T) {
 // bump auto can give createTagAfterBump a module that alone has auto-create on.
 func TestCreateTagAfterBump_AutoCreateOnlyInModule(t *testing.T) {
 	writeModuleConfigs(t, map[string]string{"cobra": moduleSection("    auto-create: true\n")})
-	var log []string
-	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, Annotate: true, Prefix: "v"}, &log)
+	var log, staged []string
+	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, Annotate: true, Prefix: "v"}, &log, &staged)
 	cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true})
 
 	if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "cobra/.version", cfg, true); err != nil {
@@ -178,6 +184,10 @@ func TestCreateTagAfterBump_AutoCreateOnlyInModule(t *testing.T) {
 
 	if want := []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}; !slices.Equal(log, want) {
 		t.Errorf("got %q, want %q", log, want)
+	}
+	// The module file is staged by name, before the commit takes the rest
+	if len(staged) == 0 || staged[0] != "cobra/.version" {
+		t.Errorf("staged: got %q, want cobra/.version first", staged)
 	}
 }
 

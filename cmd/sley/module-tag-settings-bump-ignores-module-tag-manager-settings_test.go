@@ -11,11 +11,12 @@ import (
 
 // tagSection builds a .sley.yaml with a tag-manager section.
 func tagSection(settings ...string) string {
-	s := "plugins:\n  tag-manager:\n    enabled: true\n"
+	var s strings.Builder
+	s.WriteString("plugins:\n  tag-manager:\n    enabled: true\n")
 	for _, setting := range settings {
-		s += "    " + setting + "\n"
+		s.WriteString("    " + setting + "\n")
 	}
-	return s
+	return s.String()
 }
 
 // setupModuleSettingsRepo makes modules cobra, with its own config, and kong,
@@ -104,6 +105,10 @@ func TestRegression_BumpModuleTagSettings(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Errorf("got error %v, want error %v, output: %s", err, tt.wantErr, out)
 			}
+			// A module with auto-create off is not a pre-release without a tag
+			if strings.Contains(out, "pre-release") {
+				t.Errorf("got a pre-release message for a stable version: %s", out)
+			}
 			if got := releaseState(t, dir, remote); got != tt.want {
 				t.Errorf("got  %s\nwant %s", got, tt.want)
 			}
@@ -140,7 +145,7 @@ func TestRegression_BumpModuleTagSettingsInOneRun(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{name: "all: one module off", root: []string{auto, rootTmpl}, module: []string{noAuto, template},
+		{name: "all: one module off", root: []string{auto, rootTmpl}, module: []string{noAuto, prefix, template},
 			args: []string{"patch", "--all"},
 			want: `tags=[v1.0.1:tag] remote=[] subject="all 1.0.1" cobra=1.0.1`},
 		{name: "all: only one module on", root: []string{rootTmpl}, module: []string{auto, prefix, template},
@@ -163,9 +168,6 @@ func TestRegression_BumpModuleTagSettingsInOneRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("bump: %v, output: %s", err, out)
 			}
-			if strings.Contains(out, "pre-release") {
-				t.Errorf("got a pre-release message for a stable version: %s", out)
-			}
 			if got := releaseState(t, dir, remote); got != tt.want {
 				t.Errorf("got  %s\nwant %s", got, tt.want)
 			}
@@ -175,4 +177,50 @@ func TestRegression_BumpModuleTagSettingsInOneRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A module section with some settings takes the others from the root, also in
+// the tag commands.
+func TestRegression_BumpModuleTagSettingsInheritedByTagCommands(t *testing.T) {
+	const prefix = `prefix: "release-"`
+	root := tagSection("auto-create: true", prefix, "annotate: false", "push: true")
+	module := tagSection("annotate: false")
+	run := func(t *testing.T, dir string, args ...string) string {
+		t.Helper()
+		out, err := runSley(t, dir, args...)
+		if err != nil {
+			t.Fatalf("sley %v: %v, output: %s", args, err, out)
+		}
+		return out
+	}
+	const want = `tags=[release-1.0.0:commit] remote=[release-1.0.0:commit] subject="init" cobra=1.0.0`
+
+	t.Run("bump", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, root, module)
+		run(t, dir, "bump", "patch", "--all")
+		want := `tags=[release-1.0.1:commit] remote=[release-1.0.1:commit] subject="chore(release): release-1.0.1" cobra=1.0.1`
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
+
+	t.Run("tag create and list", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, root, module)
+		run(t, dir, "tag", "create", "--module", "cobra")
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+		if out := run(t, dir, "tag", "list", "--module", "cobra"); !strings.Contains(out, "release-1.0.0") {
+			t.Errorf("tag list: got %q, want release-1.0.0", out)
+		}
+	})
+
+	t.Run("tag push", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, root, module)
+		gitOutput(t, dir, "tag", "release-1.0.0")
+		run(t, dir, "tag", "push", "--module", "cobra")
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
 }
