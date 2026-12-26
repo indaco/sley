@@ -1,0 +1,178 @@
+//go:build integration
+
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// tagSection builds a .sley.yaml with a tag-manager section.
+func tagSection(settings ...string) string {
+	s := "plugins:\n  tag-manager:\n    enabled: true\n"
+	for _, setting := range settings {
+		s += "    " + setting + "\n"
+	}
+	return s
+}
+
+// setupModuleSettingsRepo makes modules cobra, with its own config, and kong,
+// without one. It returns the repository and its bare remote.
+func setupModuleSettingsRepo(t *testing.T, root, module string) (dir, remote string) {
+	t.Helper()
+	dir, remote = t.TempDir(), t.TempDir()
+	initTagPrefixRepo(t, dir, map[string]string{
+		".sley.yaml":       root + "workspace:\n  versioning: independent\n  discovery:\n    enabled: true\n",
+		"cobra/.version":   "1.0.0\n",
+		"cobra/.sley.yaml": module,
+		"kong/.version":    "1.0.0\n",
+	})
+	gitOutput(t, remote, "init", "-q", "--bare")
+	gitOutput(t, dir, "remote", "add", "origin", remote)
+	// With followTags, a push of one tag also takes older annotated tags
+	gitOutput(t, dir, "config", "push.followTags", "false")
+	return dir, remote
+}
+
+// releaseState describes the tags, remote tags, commit and versions of a repo.
+func releaseState(t *testing.T, dir, remote string) string {
+	t.Helper()
+	const format = "--format=%(refname:short):%(objecttype)"
+	list := func(repo string) string {
+		return strings.Join(strings.Fields(gitOutput(t, repo, "for-each-ref", format, "refs/tags")), " ")
+	}
+	return fmt.Sprintf("tags=[%s] remote=[%s] subject=%q cobra=%s",
+		list(dir), list(remote), strings.TrimSpace(gitOutput(t, dir, "log", "-1", "--format=%s")),
+		readModuleVersion(t, dir, "cobra"))
+}
+
+func TestRegression_BumpModuleTagSettings(t *testing.T) {
+	const (
+		auto     = "auto-create: true"
+		noAuto   = "auto-create: false"
+		light    = "annotate: false"
+		annotate = "annotate: true"
+		push     = "push: true"
+		noPush   = "push: false"
+		release  = "chore(release): v1.0.6"
+	)
+	state := func(tags, remote, subject, version string) string {
+		return fmt.Sprintf("tags=[%s] remote=[%s] subject=%q cobra=%s", tags, remote, subject, version)
+	}
+
+	tests := []struct {
+		name     string
+		root     []string
+		module   []string
+		existing bool // the tag v1.0.6 exists before the bump
+		wantErr  bool
+		want     string
+	}{
+		{name: "annotate off in module", root: []string{auto}, module: []string{auto, light},
+			want: state("v1.0.6:commit", "", release, "1.0.6")},
+		{name: "annotate on in module", root: []string{auto, light}, module: []string{auto, annotate},
+			want: state("v1.0.6:tag", "", release, "1.0.6")},
+		{name: "push off in module", root: []string{auto, push}, module: []string{auto, noPush},
+			want: state("v1.0.6:tag", "", release, "1.0.6")},
+		{name: "push on in module", root: []string{auto}, module: []string{auto, push},
+			want: state("v1.0.6:tag", "v1.0.6:tag", release, "1.0.6")},
+		{name: "commit template of module", root: []string{auto}, module: []string{auto, `commit-message-template: "mod {version}"`},
+			want: state("v1.0.6:tag", "", "mod 1.0.6", "1.0.6")},
+		{name: "auto-create off in module", root: []string{auto}, module: []string{noAuto},
+			want: state("", "", "init", "1.0.6")},
+		{name: "auto-create on in module", module: []string{auto},
+			want: state("v1.0.6:tag", "", release, "1.0.6")},
+		{name: "existing tag, auto-create off in module", root: []string{auto}, module: []string{noAuto}, existing: true,
+			want: state("v1.0.6:commit", "", "init", "1.0.6")},
+		{name: "existing tag, auto-create on in module", module: []string{auto}, existing: true, wantErr: true,
+			want: state("v1.0.6:commit", "", "init", "1.0.5")},
+		{name: "only prefix keeps root values", root: []string{auto, light, push}, module: []string{`prefix: "cobra/v"`},
+			want: state("cobra/v1.0.6:commit", "cobra/v1.0.6:commit", "chore(release): cobra/v1.0.6", "1.0.6")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, remote := setupModuleSettingsRepo(t, tagSection(tt.root...), tagSection(tt.module...))
+			if tt.existing {
+				gitOutput(t, dir, "tag", "v1.0.6")
+			}
+			stageVersion(t, dir, "cobra/.version", "1.0.5")
+
+			out, err := runSley(t, dir, "bump", "patch", "--module", "cobra")
+			if (err != nil) != tt.wantErr {
+				t.Errorf("got error %v, want error %v, output: %s", err, tt.wantErr, out)
+			}
+			if got := releaseState(t, dir, remote); got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("module settings stay in their module", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, tagSection(auto, push), tagSection(noPush, `prefix: "cobra/v"`))
+		for _, module := range []string{"cobra", "kong"} {
+			stageVersion(t, dir, filepath.Join(module, ".version"), "1.0.5")
+			if out, err := runSley(t, dir, "bump", "patch", "--module", module); err != nil {
+				t.Fatalf("bump %s: %v, output: %s", module, err, out)
+			}
+		}
+		want := state("cobra/v1.0.6:tag v1.0.6:tag", "v1.0.6:tag", release, "1.0.6")
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
+}
+
+func TestRegression_BumpModuleTagSettingsInOneRun(t *testing.T) {
+	const (
+		auto     = "auto-create: true"
+		noAuto   = "auto-create: false"
+		template = `commit-message-template: "cobra {version}"`
+		rootTmpl = `commit-message-template: "all {version}"`
+		prefix   = `prefix: "cobra/v"`
+	)
+	tests := []struct {
+		name   string
+		root   []string
+		module []string
+		args   []string
+		want   string
+	}{
+		{name: "all: one module off", root: []string{auto, rootTmpl}, module: []string{noAuto, template},
+			args: []string{"patch", "--all"},
+			want: `tags=[v1.0.1:tag] remote=[] subject="all 1.0.1" cobra=1.0.1`},
+		{name: "all: only one module on", root: []string{rootTmpl}, module: []string{auto, prefix, template},
+			args: []string{"patch", "--all"},
+			want: `tags=[cobra/v1.0.1:tag] remote=[] subject="cobra 1.0.1" cobra=1.0.1`},
+		{name: "all: two tags use the root template", root: []string{auto, rootTmpl},
+			module: []string{prefix, template, "annotate: false", "push: true"},
+			args:   []string{"patch", "--all"},
+			want:   `tags=[cobra/v1.0.1:commit v1.0.1:tag] remote=[cobra/v1.0.1:commit] subject="all 1.0.1" cobra=1.0.1`},
+		{name: "auto: module on, root off", module: []string{auto},
+			args: []string{"auto", "--module", "cobra"},
+			want: `tags=[v1.0.1:tag] remote=[] subject="chore(release): v1.0.1" cobra=1.0.1`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, remote := setupModuleSettingsRepo(t, tagSection(tt.root...), tagSection(tt.module...))
+
+			out, err := runSley(t, dir, append([]string{"bump"}, tt.args...)...)
+			if err != nil {
+				t.Fatalf("bump: %v, output: %s", err, out)
+			}
+			if strings.Contains(out, "pre-release") {
+				t.Errorf("got a pre-release message for a stable version: %s", out)
+			}
+			if got := releaseState(t, dir, remote); got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+			// One commit takes the files of all modules
+			if status := gitOutput(t, dir, "status", "--porcelain"); strings.Contains(out, "Committed") && status != "" {
+				t.Errorf("got uncommitted files: %s", status)
+			}
+		})
+	}
+}
