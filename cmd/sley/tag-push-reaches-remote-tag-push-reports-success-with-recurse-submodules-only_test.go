@@ -119,6 +119,8 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 
 			// A submodule commit that is not on the remote of the submodule
 			lib := filepath.Join(dir, "lib")
+			// The submodule has its own config, so a global hook can still run there
+			gitOutput(t, lib, "config", "core.hooksPath", os.DevNull)
 			if err := os.WriteFile(filepath.Join(lib, "new"), []byte("new\n"), 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
 			}
