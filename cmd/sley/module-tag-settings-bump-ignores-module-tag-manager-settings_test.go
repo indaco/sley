@@ -362,7 +362,7 @@ func TestRegression_BumpKeepsModuleExtensionThatItRead(t *testing.T) {
 	}
 }
 
-// The tag settings are read after all pre-bump extensions, so the run uses a
+// The module config is read after all pre-bump extensions, so the run uses a
 // change that an extension makes.
 func TestRegression_BumpReadsTagSettingsAfterPreBumpExtensions(t *testing.T) {
 	root := tagSection("auto-create: true", `prefix: "{module_path}/v"`)
@@ -386,7 +386,9 @@ func TestRegression_BumpReadsTagSettingsAfterPreBumpExtensions(t *testing.T) {
 	for _, run := range runs {
 		t.Run(run.name, func(t *testing.T) {
 			source := filepath.Join(t.TempDir(), "after.yaml")
-			writeRepoFile(t, filepath.Dir(source), "after.yaml", after)
+			marker := filepath.Join(t.TempDir(), "ran")
+			writeRepoFile(t, filepath.Dir(source), "after.yaml", after+
+				writeHookExtension(t, "post-bump", "touch '"+marker+"'\necho '{\"success\": true}'\n"))
 			dir, remote := setupModuleSettingsRepo(t, root, before)
 			hook := writeHookExtension(t, "pre-bump",
 				"cp '"+source+"' '"+filepath.Join(dir, "cobra", ".sley.yaml")+"'\necho '{\"success\": true}'\n")
@@ -405,6 +407,10 @@ func TestRegression_BumpReadsTagSettingsAfterPreBumpExtensions(t *testing.T) {
 			}
 			if got := releaseState(t, dir, remote); !strings.HasPrefix(got, run.tags+" ") {
 				t.Errorf("got  %s\nwant %s, output: %s", got, run.tags, out)
+			}
+			// --path takes the extensions of the root only
+			if _, err := os.Stat(marker); run.inModule && err != nil {
+				t.Errorf("the new extension of cobra did not run: %v, output: %s", err, out)
 			}
 		})
 	}

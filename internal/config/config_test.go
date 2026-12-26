@@ -409,10 +409,10 @@ func TestLoadConfigFromDir_NoSettings(t *testing.T) {
 func TestLoadConfigFromDir_SettingsAfterEmptyDocument(t *testing.T) {
 	const content = "---\n# c\n---\nplugins:\n  tag-manager:\n    enabled: true\n"
 	for name, content := range map[string]string{
-		"LF":           content,
-		"CRLF":         strings.ReplaceAll(content, "\n", "\r\n"),
-		"CR":           strings.ReplaceAll(content, "\n", "\r"),
-		"CR after LFs": "# c\r---\r---\rplugins:\r  tag-manager:\r    enabled: true\n",
+		"LF":              content,
+		"CRLF":            strings.ReplaceAll(content, "\n", "\r\n"),
+		"CR":              strings.ReplaceAll(content, "\n", "\r"),
+		"mixed LF and CR": "---\n# c\r---\rplugins:\r  tag-manager:\r    enabled: true\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
