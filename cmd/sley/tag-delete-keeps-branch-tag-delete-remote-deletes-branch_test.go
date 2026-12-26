@@ -199,6 +199,10 @@ func TestRegression_TagDeleteRemoteKeepsBranch_Config(t *testing.T) {
 		dir := initTagDeleteRepo(t)
 		backend := filepath.Join(gitOutput(t, dir, "--exec-path"), "git-http-backend")
 		if _, err := os.Stat(backend); err != nil {
+			// A skip does not show in CI, because go test prints only "ok".
+			if os.Getenv("CI") != "" {
+				t.Fatalf("this test needs git-http-backend: %v", err)
+			}
 			t.Skipf("this test needs git-http-backend: %v", err)
 		}
 		// A match of NO_PROXY goes around remote.origin.proxy.
