@@ -209,7 +209,14 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 }
 
 func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) error {
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", "--delete", name)
+	// git can read a short name as a branch of the remote, and delete it
+	ref := "refs/tags/" + name
+	// git push exits 0 for a full ref that the remote does not have
+	if err := g.checkRemoteRef(ctx, ref); err != nil {
+		return err
+	}
+
+	cmd := g.execCommandContext(ctx, "git", "push", "origin", "--delete", ref)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -221,6 +228,30 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 		return fmt.Errorf("git push --delete tag failed: %w", err)
 	}
 	return nil
+}
+
+// checkRemoteRef returns an error if origin does not have exactly this ref.
+func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
+	cmd := g.execCommandContext(ctx, "git", "ls-remote", "origin", ref)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		stderrMsg := strings.TrimSpace(stderr.String())
+		if stderrMsg != "" {
+			return fmt.Errorf("%s: %w", stderrMsg, err)
+		}
+		return fmt.Errorf("git ls-remote failed: %w", err)
+	}
+
+	// The pattern also matches a longer ref with the same end
+	for line := range strings.Lines(stdout.String()) {
+		if _, got, _ := strings.Cut(strings.TrimSpace(line), "\t"); got == ref {
+			return nil
+		}
+	}
+	return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
 }
 
 // OSGitCommitOperations implements core.GitCommitOperations using actual git commands.
