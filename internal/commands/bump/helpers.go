@@ -343,7 +343,7 @@ type releaseSelection struct {
 	dropped  []string                  // names of the releases with an error
 	refused  []refusedRelease          // releases with no tag that can block a shared one
 	exclude  []string                  // files that git add refused
-	untagged []release                 // pre-releases that get no tag, by configuration
+	untagged []release                 // releases that get no tag, by configuration
 	unstaged []unstagedRelease         // untagged releases whose file git add refused
 	skipped  []string                  // warnings for untagged files that git does not list
 	errs     []error
