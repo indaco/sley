@@ -95,10 +95,15 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 		mode string
 		// recurseOff sets submodule.recurse=false after mode, which replaces it
 		recurseOff bool
+		// followTags gives the submodule push.followTags and one more annotated tag
+		followTags bool
+		// libTags are the tags that git itself puts on the submodule remote
+		libTags string
 	}{
 		{mode: "check"},
 		{mode: "only"},
 		{mode: "only", recurseOff: true},
+		{mode: "on-demand", followTags: true, libTags: "v2.0.0"},
 	}
 
 	for _, tt := range tests {
@@ -122,6 +127,11 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 				"-c", "commit.gpgsign=false", "commit", "-qm", "not pushed")
 			// git pushes a submodule tag with this name, if it pushes the submodule
 			gitOutput(t, lib, "-c", "tag.gpgsign=false", "tag", "v2.0.0")
+			if tt.followTags {
+				gitOutput(t, lib, "-c", "user.name=test", "-c", "user.email=test@example.com",
+					"-c", "tag.gpgsign=false", "tag", "-a", "private-wip", "-m", "wip")
+				gitOutput(t, lib, "config", "push.followTags", "true")
+			}
 			gitOutput(t, dir, "add", "lib")
 			gitOutput(t, dir, "commit", "-qm", "update the submodule")
 			gitOutput(t, dir, "tag", "v2.0.0")
@@ -144,8 +154,8 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 				assertRemoteRefs(t, remote)
 			}
 			libRemote := gitOutput(t, lib, "remote", "get-url", "origin")
-			if tags := gitOutput(t, libRemote, "tag"); tags != "" {
-				t.Errorf("got tags %q on the submodule remote, want none", tags)
+			if tags := gitOutput(t, libRemote, "tag"); tags != tt.libTags {
+				t.Errorf("got tags %q on the submodule remote, want %q", tags, tt.libTags)
 			}
 		})
 	}
