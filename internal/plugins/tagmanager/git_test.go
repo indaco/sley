@@ -305,7 +305,7 @@ func TestOSGitTagOperations_GetLatestTag(t *testing.T) {
 }
 
 func TestOSGitTagOperations_PushTag(t *testing.T) {
-	const query = "git config --get push.recurseSubmodules"
+	const query = `git config --get-regexp ^(push\.recursesubmodules|submodule\.recurse)$`
 	// The full ref keeps a leading "+" from forcing the push
 	const plain = "git push origin refs/tags/v1.0.0"
 	const checked = "git push --recurse-submodules=check origin refs/tags/v1.0.0"
@@ -316,13 +316,16 @@ func TestOSGitTagOperations_PushTag(t *testing.T) {
 		push   string
 	}{
 		{name: "not set", config: "exit 1", push: plain},
-		{name: "config not readable", config: "echo only; exit 128", push: plain},
-		{name: "empty", config: "echo", push: plain},
-		{name: "no", config: "echo no", push: plain},
-		{name: "check", config: "echo check", push: plain},
-		{name: "on-demand", config: "echo on-demand", push: plain},
-		{name: "value that git refuses", config: "echo Only", push: plain},
-		{name: "only", config: "echo only", push: checked},
+		{name: "config not readable", config: "echo push.recursesubmodules only; exit 128", push: plain},
+		{name: "empty", config: "echo push.recursesubmodules", push: plain},
+		{name: "no", config: "echo push.recursesubmodules no", push: plain},
+		{name: "check", config: "echo push.recursesubmodules check", push: plain},
+		{name: "on-demand", config: "echo push.recursesubmodules on-demand", push: plain},
+		{name: "value that git refuses", config: "echo push.recursesubmodules Only", push: plain},
+		{name: "only", config: "echo push.recursesubmodules only", push: checked},
+		{name: "only after submodule.recurse", config: "echo submodule.recurse false; echo push.recursesubmodules only", push: checked},
+		{name: "only, then submodule.recurse false", config: "echo push.recursesubmodules only; echo submodule.recurse false", push: plain},
+		{name: "only, then submodule.recurse true", config: "echo push.recursesubmodules only; echo submodule.recurse true", push: plain},
 	}
 
 	for _, tt := range tests {
@@ -344,6 +347,29 @@ func TestOSGitTagOperations_PushTag(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("query does not read GIT_CONFIG", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG", "other")
+		// Other variables give settings that git push also reads
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+		var query *exec.Cmd
+		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			cmd := exec.Command("true")
+			if args[0] == "config" {
+				query = cmd
+			}
+			return cmd
+		})
+
+		if err := ops.PushTag(context.Background(), "v1.0.0"); err != nil {
+			t.Fatalf("PushTag() error = %v", err)
+		}
+		env := query.Environ()
+		if slices.Contains(env, "GIT_CONFIG=other") || !slices.Contains(env, "GIT_CONFIG_NOSYSTEM=1") {
+			t.Errorf("got environment %q, want no GIT_CONFIG and GIT_CONFIG_NOSYSTEM=1", env)
+		}
+	})
 
 	t.Run("error with stderr", func(t *testing.T) {
 

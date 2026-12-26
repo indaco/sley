@@ -27,8 +27,10 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 		config   string
 		files    map[string]string
 		localTag string
-		args     []string
-		tags     []string
+		// gitConfig sets GIT_CONFIG, which git push does not read
+		gitConfig bool
+		args      []string
+		tags      []string
 	}{
 		{name: "tag push with a name", config: enabled, files: one, localTag: "v1.0.0",
 			args: []string{"tag", "push", "v1.0.0"}, tags: []string{"v1.0.0"}},
@@ -44,6 +46,8 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 			args: []string{"bump", "patch"}, tags: []string{"v1.0.1"}},
 		{name: "bump patch --all", config: autoPush + modules, files: two,
 			args: []string{"bump", "patch", "--all"}, tags: []string{"a/v1.0.1", "b/v1.0.1"}},
+		{name: "tag push with GIT_CONFIG set", config: enabled, files: one, localTag: "v1.0.0", gitConfig: true,
+			args: []string{"tag", "push", "v1.0.0"}, tags: []string{"v1.0.0"}},
 	}
 
 	for _, tt := range tests {
@@ -59,6 +63,9 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 			}
 			// Set this after the setup push, which it would turn into a no-op.
 			gitOutput(t, dir, "config", "push.recurseSubmodules", "only")
+			if tt.gitConfig {
+				t.Setenv("GIT_CONFIG", os.DevNull)
+			}
 
 			out, err := runSley(t, dir, tt.args...)
 			if err != nil {
@@ -75,8 +82,22 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 }
 
 func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
-	for _, mode := range []string{"check", "only"} {
-		t.Run(mode, func(t *testing.T) {
+	tests := []struct {
+		mode string
+		// recurseOff sets submodule.recurse=false after mode, which replaces it
+		recurseOff bool
+	}{
+		{mode: "check"},
+		{mode: "only"},
+		{mode: "only", recurseOff: true},
+	}
+
+	for _, tt := range tests {
+		name := tt.mode
+		if tt.recurseOff {
+			name += " then submodule.recurse=false"
+		}
+		t.Run(name, func(t *testing.T) {
 			dir := initTagDeleteRepo(t)
 			addSubmoduleLink(t, dir, "link")
 			remote := newBareRemote(t, dir, t.TempDir())
@@ -95,13 +116,24 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 			gitOutput(t, dir, "add", "lib")
 			gitOutput(t, dir, "commit", "-qm", "update the submodule")
 			gitOutput(t, dir, "tag", "v2.0.0")
-			gitOutput(t, dir, "config", "push.recurseSubmodules", mode)
+			gitOutput(t, dir, "config", "push.recurseSubmodules", tt.mode)
+			if tt.recurseOff {
+				gitOutput(t, dir, "config", "submodule.recurse", "false")
+			}
 
 			out, err := runSley(t, dir, "tag", "push", "v2.0.0")
-			if err == nil || strings.Contains(out, "Pushed tag") {
+			if tt.recurseOff {
+				// git pushes the tag and checks no submodule
+				if err != nil {
+					t.Fatalf("sley tag push failed: %v, output: %s", err, out)
+				}
+				assertRemoteRefs(t, remote, "refs/tags/v2.0.0")
+			} else if err == nil || strings.Contains(out, "Pushed tag") {
 				t.Errorf("got error %v and output %q, want a refused push", err, out)
 			}
-			assertRemoteRefs(t, remote)
+			if !tt.recurseOff {
+				assertRemoteRefs(t, remote)
+			}
 			libRemote := gitOutput(t, lib, "remote", "get-url", "origin")
 			if tags := gitOutput(t, libRemote, "tag"); tags != "" {
 				t.Errorf("got tags %q on the submodule remote, want none", tags)
