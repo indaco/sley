@@ -1,0 +1,196 @@
+package bump
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/plugins"
+	"github.com/indaco/sley/internal/plugins/tagmanager"
+	"github.com/indaco/sley/internal/semver"
+)
+
+// recordingRegistry has a tag manager that writes each git write to the log.
+func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string) *plugins.PluginRegistry {
+	t.Helper()
+	add := func(format string, args ...any) { *log = append(*log, fmt.Sprintf(format, args...)) }
+	plugin := newTestTagManagerPlugin(cfg, &tagmanager.MockGitTagOperations{
+		CreateAnnotatedTagFn:   func(_ context.Context, n, _ string) error { add("annotated %s", n); return nil },
+		CreateLightweightTagFn: func(_ context.Context, n string) error { add("lightweight %s", n); return nil },
+		CreateSignedTagFn:      func(_ context.Context, n, _, key string) error { add("signed %s %s", n, key); return nil },
+		PushTagFn:              func(_ context.Context, n string) error { add("push %s", n); return nil },
+	}, &tagmanager.MockGitCommitOperations{
+		GetModifiedFilesFn: func(context.Context) ([]string, error) { return []string{"f"}, nil },
+		CommitFn:           func(_ context.Context, msg string) error { add("commit %s", msg); return nil },
+	})
+	registry := plugins.NewPluginRegistry()
+	if err := registry.RegisterTagManager(plugin); err != nil {
+		t.Fatalf("failed to register tag manager: %v", err)
+	}
+	return registry
+}
+
+// moduleSection is the .sley.yaml of a module with these tag-manager settings.
+func moduleSection(settings string) string {
+	return "plugins:\n  tag-manager:\n    enabled: true\n" + settings
+}
+
+func TestCommitAndTagAfterBump_ModuleSettings(t *testing.T) {
+	const commit = "commit chore(release): v1.0.0"
+	tests := []struct {
+		name     string
+		rootAuto bool
+		module   string
+		cobra    []string
+		kong     []string
+		wantErr  bool
+	}{
+		{
+			name: "annotate, push and template", rootAuto: true,
+			module: moduleSection("    annotate: false\n    push: true\n    commit-message-template: \"mod {version}\"\n"),
+			cobra:  []string{"commit mod 1.0.0", "lightweight v1.0.0", "push v1.0.0"},
+			kong:   []string{commit, "annotated v1.0.0"},
+		},
+		{
+			name: "signing key", rootAuto: true,
+			module: moduleSection("    sign: true\n    signing-key: MODKEY\n"),
+			cobra:  []string{commit, "signed v1.0.0 MODKEY"},
+			kong:   []string{commit, "annotated v1.0.0"},
+		},
+		{
+			name: "auto-create off in module", rootAuto: true,
+			module: moduleSection("    auto-create: false\n"),
+			kong:   []string{commit, "annotated v1.0.0"},
+		},
+		{
+			name:   "auto-create on in module",
+			module: moduleSection("    auto-create: true\n"),
+			cobra:  []string{commit, "annotated v1.0.0"},
+		},
+		{
+			name: "invalid module YAML", rootAuto: true, module: "plugins: [",
+			kong: []string{commit, "annotated v1.0.0"}, wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeModuleConfigs(t, map[string]string{"cobra": tt.module, "kong": ""})
+			var log []string
+			registry := recordingRegistry(t, &tagmanager.Config{
+				Enabled: true, AutoCreate: tt.rootAuto, Annotate: true, Prefix: "v",
+			}, &log)
+			cfg := &config.Config{Plugins: &config.PluginConfig{TagManager: &config.TagManagerConfig{
+				Enabled: true, AutoCreate: &tt.rootAuto,
+			}}}
+
+			// Two calls on one registry: the second must see the root settings
+			for _, m := range []struct {
+				name string
+				want []string
+				err  bool
+			}{{"cobra", tt.cobra, tt.wantErr}, {"kong", tt.kong, false}} {
+				log = nil
+				path := filepath.Join(m.name, ".version")
+				err := commitAndTagAfterBump(registry, semver.SemVersion{Major: 1}, "patch", path, cfg, true)
+				if (err != nil) != m.err {
+					t.Errorf("%s: got error %v, want error %v", m.name, err, m.err)
+				}
+				if !slices.Equal(log, m.want) {
+					t.Errorf("%s: got %q, want %q", m.name, log, m.want)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateTagAvailable_ModuleSettings(t *testing.T) {
+	tests := []struct {
+		name     string
+		rootAuto bool
+		module   string
+		wantErr  string
+	}{
+		{name: "auto-create off in module", rootAuto: true, module: moduleSection("    auto-create: false\n")},
+		{name: "auto-create on in module", module: moduleSection("    auto-create: true\n"), wantErr: "tag v1.0.0 already exists"},
+		{name: "not set, root on", rootAuto: true, module: moduleSection(""), wantErr: "tag v1.0.0 already exists"},
+		{name: "not set, root off", module: moduleSection("")},
+		{name: "other prefix", rootAuto: true, module: moduleSection("    prefix: \"other-\"\n")},
+		{name: "invalid module YAML", module: "plugins: [", wantErr: "yaml"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeModuleConfigs(t, map[string]string{"cobra": tt.module})
+			root := &tagmanager.Config{Enabled: true, AutoCreate: tt.rootAuto, Prefix: "v"}
+			plugin := newTestTagManagerPlugin(root, &tagmanager.MockGitTagOperations{
+				TagExistsFn: func(_ context.Context, name string) (bool, error) { return name == "v1.0.0", nil },
+			}, &tagmanager.MockGitCommitOperations{})
+			registry := plugins.NewPluginRegistry()
+			if err := registry.RegisterTagManager(plugin); err != nil {
+				t.Fatalf("failed to register tag manager: %v", err)
+			}
+			cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: &tt.rootAuto})
+
+			err := validateTagAvailable(registry, semver.SemVersion{Major: 1}, "cobra/.version", cfg)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("got error %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("got error %v, want one with %q", err, tt.wantErr)
+			}
+			if got := plugin.GetConfig(); got != root {
+				t.Errorf("config after the check: got %+v, want the root config", got)
+			}
+		})
+	}
+}
+
+func TestApplyModuleTagConfig_NoRootSection(t *testing.T) {
+	writeModuleConfigs(t, map[string]string{"cobra": moduleSection("    push: true\n")})
+	plugin := tagmanager.NewTagManager(&tagmanager.Config{Prefix: "root-"})
+
+	cleanup, err := applyModuleTagConfig(plugin, "cobra/.version", &config.Config{})
+	if err != nil {
+		t.Fatalf("got error %v, want nil", err)
+	}
+	defer cleanup()
+
+	if got := plugin.GetConfig(); !got.Push || got.Prefix != "v" {
+		t.Errorf("got push %v and prefix %q, want true and %q", got.Push, got.Prefix, "v")
+	}
+}
+
+// bump auto can give createTagAfterBump a module that alone has auto-create on.
+func TestCreateTagAfterBump_AutoCreateOnlyInModule(t *testing.T) {
+	writeModuleConfigs(t, map[string]string{"cobra": moduleSection("    auto-create: true\n")})
+	var log []string
+	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, Annotate: true, Prefix: "v"}, &log)
+	cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true})
+
+	if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "cobra/.version", cfg, true); err != nil {
+		t.Fatalf("got error %v, want nil", err)
+	}
+
+	if want := []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}; !slices.Equal(log, want) {
+		t.Errorf("got %q, want %q", log, want)
+	}
+}
+
+// The module config can change between the selection and the commit.
+func TestCommitReleases_InvalidModuleConfig(t *testing.T) {
+	writeModuleConfigs(t, map[string]string{"cobra": "plugins: ["})
+	var log []string
+	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true}, &log)
+	tagged := []release{{path: "cobra/.version", cfg: &config.Config{}}}
+
+	committed, err := commitReleases(registry.GetTagManager(), tagged, nil, nil)
+
+	if err == nil || committed || len(log) != 0 {
+		t.Errorf("got committed %v, error %v, writes %q; want an error and no write", committed, err, log)
+	}
+}
