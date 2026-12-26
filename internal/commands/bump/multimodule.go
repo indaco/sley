@@ -41,7 +41,7 @@ func runMultiModuleBump(
 	skipHooks := cmd.Bool("skip-hooks")
 
 	// Pre-bump phase: run extension hooks and validations per module before any writes.
-	restoreKept, settings, err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion)
+	restoreKept, reads, err := runPreBumpPhase(ctx, cfg, registry, operation, execCtx.Modules, string(bumpType), skipHooks, keepHookVersion)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func runMultiModuleBump(
 	// Run post-bump actions sequentially per module.
 	// This loop is ALWAYS sequential regardless of --parallel, because
 	// post-bump actions mutate shared plugin state (e.g. tag prefix).
-	return runPerModulePostBump(ctx, results, settings, registry, cfg, operation, string(bumpType), skipHooks, silentOutput(cmd))
+	return runPerModulePostBump(ctx, results, reads, registry, cfg, operation, string(bumpType), skipHooks, silentOutput(cmd))
 }
 
 // markRestored reports the module at path as not written.
@@ -111,10 +111,16 @@ func markRestored(results []workspace.ExecutionResult, path string) {
 	}
 }
 
+// moduleRead has what a run reads of a module before it writes the version.
+type moduleRead struct {
+	tags *tagSettings
+	cfg  *config.Config // for the post-bump extensions
+}
+
 // runPerModulePostBump executes post-bump actions and extension hooks
 // sequentially for each successfully bumped module, then makes one release commit
 // and tags the modules that had no error.
-func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, settings map[string]*tagSettings, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks, silent bool) error {
+func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResult, reads map[string]moduleRead, registry *plugins.PluginRegistry, cfg *config.Config, op *operations.BumpOperation, bumpTypeStr string, skipHooks, silent bool) error {
 	var postBumpErrors []error
 	var releases []release
 	var failed []string
@@ -123,7 +129,7 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 		if !result.Success || result.Module == nil {
 			continue
 		}
-		rel, err := postBumpForModule(ctx, result, settings, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks)
+		rel, err := postBumpForModule(ctx, result, reads, registry, cfg, moduleBumpType(op, result.Module.Path, bumpTypeStr), skipHooks)
 		if err != nil {
 			postBumpErrors = append(postBumpErrors, err)
 			failed = append(failed, result.Module.Name)
@@ -145,19 +151,19 @@ func runPerModulePostBump(ctx context.Context, results []workspace.ExecutionResu
 // postBumpForModule runs post-bump actions and extension hooks for a single module.
 // It returns the release to commit and tag. After an error of a post-bump step,
 // the release is still set: its file can be in the commit.
-func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, settings map[string]*tagSettings, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) (release, error) {
+func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, reads map[string]moduleRead, registry *plugins.PluginRegistry, cfg *config.Config, bumpTypeStr string, skipHooks bool) (release, error) {
 	newVer, err := semver.ParseVersion(result.NewVersion)
 	if err != nil {
 		return release{}, fmt.Errorf("module %s: failed to parse new version %q: %w", result.Module.Name, result.NewVersion, err)
 	}
 	modulePath := deriveModulePath(result.Module.RelPath)
-	effectiveCfg := resolveModuleConfig(cfg, modulePath, result.Module.Dir)
+	read := reads[result.Module.Path]
 	rel := release{
 		version:  newVer,
 		bumpType: bumpTypeStr,
 		path:     result.Module.Path,
 		file:     result.Module.Path,
-		settings: settings[result.Module.Path],
+		settings: read.tags,
 		module:   result.Module.Name,
 	}
 
@@ -175,7 +181,7 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, se
 	}
 
 	// Post-bump extension hooks
-	if err := runPostBumpExtensionHooks(ctx, effectiveCfg, result.Module.Path, oldVer.String(), bumpTypeStr, skipHooks); err != nil {
+	if err := runPostBumpExtensionHooks(ctx, read.cfg, result.Module.Path, oldVer.String(), bumpTypeStr, skipHooks); err != nil {
 		return rel, fmt.Errorf("module %s: post-bump hooks: %w", result.Module.Name, err)
 	}
 
@@ -187,7 +193,7 @@ func postBumpForModule(ctx context.Context, result workspace.ExecutionResult, se
 // With keepHookVersion, a version that a hook sets is written without a bump.
 // The returned function restores the files of these modules after a failed write.
 // A failed post-bump step restores nothing: the new versions are in use then.
-func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(results []workspace.ExecutionResult) error, settings map[string]*tagSettings, err error) {
+func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.PluginRegistry, op *operations.BumpOperation, modules []*workspace.Module, bumpTypeStr string, skipHooks, keepHookVersion bool) (restoreKept func(results []workspace.ExecutionResult) error, reads map[string]moduleRead, err error) {
 	// A refused bump must not leave the version of a hook: a retry finds no
 	// change then, and bumps that version again.
 	restores := make([]func(error) error, len(modules))
@@ -233,7 +239,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 	}
 
-	settings = make(map[string]*tagSettings, len(modules))
+	reads = make(map[string]moduleRead, len(modules))
 	for _, mod := range modules {
 		// Preview again: validate the version that Execute calculates.
 		result, err := op.Preview(ctx, mod.Path)
@@ -249,10 +255,13 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 
 		// Pre-bump validations (release gate, version policy, dep consistency, tag availability)
-		settings[mod.Path], err = executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next), mod.Path, cfg)
+		tags, err := executePreBumpValidations(registry, next, previous, policyBumpType(op, mod, bumpTypeStr, next), mod.Path, cfg)
 		if err != nil {
 			return nil, nil, fmt.Errorf("module %s: validation failed: %w", mod.Name, err)
 		}
+		// The post-bump extensions use the config from before the write: a
+		// config that is invalid later would skip them without a message.
+		reads[mod.Path] = moduleRead{tags: tags, cfg: resolveModuleConfig(cfg, deriveModulePath(mod.RelPath), mod.Dir)}
 	}
 	return func(results []workspace.ExecutionResult) error {
 		var restoreErrs error
@@ -268,7 +277,7 @@ func runPreBumpPhase(ctx context.Context, cfg *config.Config, registry *plugins.
 		}
 		// Count after the loop: a restored module counts as failed.
 		return errors.Join(fmt.Errorf("%d module(s) failed", workspace.ErrorCount(results)), restoreErrs)
-	}, settings, nil
+	}, reads, nil
 }
 
 // moduleBumpType returns the bump type of one module. A kept version did not

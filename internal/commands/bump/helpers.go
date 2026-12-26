@@ -217,7 +217,7 @@ func useTagSettings(tm tagmanager.TagManager, r *release) (cleanup func(), err e
 type release struct {
 	version  semver.SemVersion
 	bumpType string
-	path     string       // selects the module of the tag prefix
+	path     string       // the bumped version file
 	file     string       // staged with the commit; empty when an ignore rule matches it
 	settings *tagSettings // read before the version write
 	module   string       // name in messages; empty for a single module
@@ -239,7 +239,8 @@ type releaseReport struct {
 }
 
 // createTagAfterBump creates a git tag for the version if tag manager is enabled.
-// bumpedPath selects the module. It is not staged when an ignore rule matches it.
+// bumpedPath is the bumped version file. It is not staged when an ignore rule
+// matches it.
 func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, settings *tagSettings, silent bool) error {
 	r := release{version: version, bumpType: bumpType, path: bumpedPath, settings: settings}
 	if tm := registry.GetTagManager(); tm != nil && bumpedPath != "" && !tm.IgnoresFile(bumpedPath) {

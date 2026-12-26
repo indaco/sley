@@ -161,7 +161,9 @@ var errNoSettings = errors.New("no settings")
 // hasNoSettings tells if each line is blank, a comment or a document marker. The
 // decoder gives EOF for such a file, and also for some files with settings.
 func hasNoSettings(data []byte) bool {
-	for line := range bytes.Lines(data) {
+	// The decoder breaks a line at "\n" and also at a lone "\r".
+	isBreak := func(r rune) bool { return r == '\n' || r == '\r' }
+	for line := range bytes.FieldsFuncSeq(data, isBreak) {
 		text, _, _ := bytes.Cut(line, []byte("#"))
 		switch string(bytes.TrimSpace(text)) {
 		case "", "---", "...":

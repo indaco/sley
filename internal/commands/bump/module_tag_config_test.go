@@ -369,6 +369,7 @@ func TestCommitAndTagReleases_ConfigChangedAfterRead(t *testing.T) {
 		on     = "    push: true\n    sign: true\n    signing-key: B\n"
 		own    = "    prefix: \"x-\"\n"
 	)
+	template := func(word string) string { return "    commit-message-template: \"" + word + " {tag}\"\n" }
 	changes := map[string]func(path string) error{
 		"invalid": func(path string) error { return os.WriteFile(path, []byte("plugins: [\n"), 0o600) },
 		"empty":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
@@ -386,6 +387,8 @@ func TestCommitAndTagReleases_ConfigChangedAfterRead(t *testing.T) {
 			want: []string{"commit chore(release): 2 tags\n\nv1.0.0\nx-1.0.0", "annotated v1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
 		{name: "one module", modules: []string{"b"}, b: own + on, other: "    prefix: \"y-\"\n",
 			want: []string{commit + "x-1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
+		{name: "one module with a commit template", modules: []string{"b"}, b: own + on + template("rel"), other: own + on + template("new"),
+			want: []string{"commit rel x-1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
 		{name: "failed module of a shared tag", modules: []string{"a"}, failed: "b", b: on, other: "    push: false\n    sign: false\n",
 			want: []string{commit + "v1.0.0", "signed v1.0.0 B", "push v1.0.0"}},
 	}

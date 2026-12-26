@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -316,5 +317,95 @@ func TestRegression_BumpKeepsModuleTagSettingsThatItRead(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A post-bump extension can damage the config of a later module. That module
+// keeps the post-bump extension that sley read before the version files changed.
+func TestRegression_BumpKeepsModuleExtensionThatItRead(t *testing.T) {
+	damage := []struct{ name, command string }{
+		{"emptied", `: > kong/.sley.yaml`},
+		{"invalid", `echo 'plugins: [' > kong/.sley.yaml`},
+		{"deleted", `rm -f kong/.sley.yaml`},
+	}
+	managers := []struct{ name, root, module, tags string }{
+		{"tag manager on", tagSection("auto-create: true", `prefix: "{module_path}/v"`), tagSection("push: true"),
+			"tags=[cobra/v1.0.1:tag kong/v1.0.1:tag] remote=[kong/v1.0.1:tag]"},
+		{"tag manager off", "", "", "tags=[] remote=[]"},
+	}
+	for _, manager := range managers {
+		for _, change := range damage {
+			t.Run(manager.name+", config "+change.name, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "ran")
+				dir, remote := setupModuleSettingsRepo(t, manager.root, "")
+				// The hook runs in the directory of the repository
+				breaker := writeHookExtension(t, "post-bump",
+					"(cd '"+dir+"' && "+change.command+")\necho '{\"success\": true}'\n")
+				writeRepoFile(t, dir, "cobra/.sley.yaml", breaker)
+				writeRepoFile(t, dir, "kong/.sley.yaml", manager.module+
+					writeHookExtension(t, "post-bump", "touch '"+marker+"'\necho '{\"success\": true}'\n"))
+				gitOutput(t, dir, "add", "-A")
+				gitOutput(t, dir, "commit", "-qm", "chore: add extensions")
+
+				out, err := runSley(t, dir, "bump", "patch", "--all")
+				if err != nil {
+					t.Fatalf("sley bump: %v, output: %s", err, out)
+				}
+				if _, err := os.Stat(marker); err != nil {
+					t.Errorf("the extension of kong did not run: %v, output: %s", err, out)
+				}
+				if got := releaseState(t, dir, remote); !strings.HasPrefix(got, manager.tags+" ") {
+					t.Errorf("got  %s\nwant %s, output: %s", got, manager.tags, out)
+				}
+			})
+		}
+	}
+}
+
+// The tag settings are read after all pre-bump extensions, so the run uses a
+// change that an extension makes.
+func TestRegression_BumpReadsTagSettingsAfterPreBumpExtensions(t *testing.T) {
+	root := tagSection("auto-create: true", `prefix: "{module_path}/v"`)
+	before := tagSection("annotate: false", "push: false")
+	after := tagSection("annotate: true", "push: true")
+	runs := []struct {
+		name string
+		args []string
+		// --all takes the extension of kong: it changes the config of a module
+		// whose own extensions ran before.
+		inModule bool
+		tags     string
+	}{
+		{"all modules", []string{"bump", "patch", "--all"}, true,
+			"tags=[cobra/v1.0.1:tag kong/v1.0.1:tag] remote=[cobra/v1.0.1:tag]"},
+		{"one path", []string{"bump", "patch", "--path", "cobra/.version"}, false,
+			"tags=[cobra/v1.0.1:tag] remote=[cobra/v1.0.1:tag]"},
+		{"auto for one path", []string{"bump", "auto", "--path", "cobra/.version"}, false,
+			"tags=[cobra/v1.0.1:tag] remote=[cobra/v1.0.1:tag]"},
+	}
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "after.yaml")
+			writeRepoFile(t, filepath.Dir(source), "after.yaml", after)
+			dir, remote := setupModuleSettingsRepo(t, root, before)
+			hook := writeHookExtension(t, "pre-bump",
+				"cp '"+source+"' '"+filepath.Join(dir, "cobra", ".sley.yaml")+"'\necho '{\"success\": true}'\n")
+			if run.inModule {
+				writeRepoFile(t, dir, "kong/.sley.yaml", hook)
+			} else {
+				writeRepoFile(t, dir, ".sley.yaml", hook+root+
+					"workspace:\n  versioning: independent\n  discovery:\n    enabled: true\n")
+			}
+			gitOutput(t, dir, "add", "-A")
+			gitOutput(t, dir, "commit", "-qm", "chore: add extension")
+
+			out, err := runSley(t, dir, run.args...)
+			if err != nil {
+				t.Fatalf("sley %v: %v, output: %s", run.args, err, out)
+			}
+			if got := releaseState(t, dir, remote); !strings.HasPrefix(got, run.tags+" ") {
+				t.Errorf("got  %s\nwant %s, output: %s", got, run.tags, out)
+			}
+		})
 	}
 }

@@ -445,14 +445,14 @@ func TestRunPerModulePostBump_Release(t *testing.T) {
 	registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "cli/v1.0.1", true)
 	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
-	settings := map[string]*tagSettings{}
+	reads := map[string]moduleRead{}
 	for _, module := range []string{"api", "web", "cli"} {
-		settings[module+"/.version"] = settingsOf(t, registry, module+"/.version", nil)
+		reads[module+"/.version"] = moduleRead{tags: settingsOf(t, registry, module+"/.version", nil)}
 	}
 
 	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{
 		result("api", "1.0.1"), result("web", "bad"), failed, result("cli", "1.0.1"),
-	}, settings, registry, nil, op, "patch", true, false)
+	}, reads, registry, nil, op, "patch", true, false)
 
 	// The module error must not hide the tag error.
 	for _, want := range []string{"1 module(s) had post-bump errors: module web", "failed to create tag cli/v1.0.1"} {
@@ -570,12 +570,12 @@ func TestRunPerModulePostBump_SharedTagOfModuleWithError(t *testing.T) {
 	}
 	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
-	settings := map[string]*tagSettings{}
+	reads := map[string]moduleRead{}
 	for _, module := range []string{"api", "web"} {
-		settings[module+"/.version"] = settingsOf(t, registry, module+"/.version", nil)
+		reads[module+"/.version"] = moduleRead{tags: settingsOf(t, registry, module+"/.version", nil)}
 	}
 
-	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{result("api", "1.0.0"), result("web", "bad")}, settings, registry, nil, op, "patch", true, true)
+	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{result("api", "1.0.0"), result("web", "bad")}, reads, registry, nil, op, "patch", true, true)
 
 	if err == nil || !strings.Contains(err.Error(), `no tag "v1.0.1"`) {
 		t.Errorf("error: got %v, want the shared tag refused", err)
