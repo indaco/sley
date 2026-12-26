@@ -105,6 +105,9 @@ func TestRegression_TagDeleteRemoteRetry_NotPushed(t *testing.T) {
 	if err == nil || !strings.Contains(out, "remote ref does not exist") {
 		t.Fatalf("got error %v, output %q, want %q", err, out, "remote ref does not exist")
 	}
+	if want := `run "sley tag delete v1.0.0"`; !strings.Contains(out, want) {
+		t.Errorf("got output %q, want %q", out, want)
+	}
 	assertTag(t, dir, "local", true)
 
 	out, err = runSley(t, dir, "tag", "delete", "v1.0.0")

@@ -1446,6 +1446,7 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 	}{
 		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
 		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: "failed to delete remote tag, local tag v1.0.0 kept", noHint: true},
+		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (to delete only the local tag, run "sley tag delete v1.0.0")`},
 		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run "sley tag delete v1.0.0"`},
 		{name: "no local tag with remote", remote: true, wantErr: "does not exist locally", noHint: true},
 		{name: "no local tag", wantErr: "does not exist locally", noHint: true},
@@ -1464,9 +1465,15 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 				return nil
 			}
 			tc := NewTagCommand(&mockGitTagOps{
-				tagExists:       func(context.Context, string) (bool, error) { return tt.local, nil },
-				deleteTag:       func(context.Context, string) error { return record("local") },
-				deleteRemoteTag: func(context.Context, string) error { return record("remote") },
+				tagExists: func(context.Context, string) (bool, error) { return tt.local, nil },
+				deleteTag: func(context.Context, string) error { return record("local") },
+				deleteRemoteTag: func(context.Context, string) error {
+					if tt.failing == "missing" {
+						calls = append(calls, "remote")
+						return fmt.Errorf("unable to delete: %w", tagmanager.ErrNoRemoteRef)
+					}
+					return record("remote")
+				},
 			})
 
 			var runErr error

@@ -2,6 +2,7 @@ package tagmanager
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"slices"
 	"strings"
@@ -518,6 +519,9 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 			}
 			if gotErr != tt.wantErr {
 				t.Errorf("got error %q, want %q", gotErr, tt.wantErr)
+			}
+			if got := errors.Is(err, ErrNoRemoteRef); got != (tt.wantErr == gone) {
+				t.Errorf("errors.Is(err, ErrNoRemoteRef) got %t, want %t", got, tt.wantErr == gone)
 			}
 			want := []string{check}
 			if tt.pushed {
