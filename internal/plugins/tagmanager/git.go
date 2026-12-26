@@ -21,7 +21,7 @@ type OSGitTagOperations struct {
 	execCommandContext func(ctx context.Context, name string, arg ...string) *exec.Cmd
 }
 
-// ErrNoRemoteRef is the refusal to delete a tag that the remote does not show.
+// ErrNoRemoteRef is the refusal to delete a tag that no repository of the remote reports.
 var ErrNoRemoteRef = errors.New("remote ref does not exist")
 
 // NewOSGitTagOperations creates a new OSGitTagOperations with the default exec.CommandContext.
@@ -273,8 +273,12 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 	}
 	// A remote helper that does not report the rejection gives the same line as
 	// for a missing tag, so both are refused.
-	if !found || other {
+	if !found {
 		return fmt.Errorf("unable to delete %q: %w", ref, ErrNoRemoteRef)
+	}
+	// The remote has the tag, so this is not ErrNoRemoteRef
+	if other {
+		return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
 	}
 	return nil
 }
