@@ -71,6 +71,8 @@ func TestRegression_TagDeleteRemoteRetry(t *testing.T) {
 }
 
 func TestRegression_TagDeleteRemoteRetry_LocalLocked(t *testing.T) {
+	// The lock file works only with the files ref format
+	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
 	dir := initTagDeleteRepo(t)
 	remote := newBareRemote(t, dir, t.TempDir(), "refs/tags/v1.0.0")
 	gitOutput(t, dir, "remote", "add", "origin", remote)
@@ -80,7 +82,7 @@ func TestRegression_TagDeleteRemoteRetry_LocalLocked(t *testing.T) {
 	}
 
 	out, err := runSley(t, dir, "tag", "delete", "v1.0.0", "--remote")
-	want := `remote tag is deleted, run "sley tag delete v1.0.0"`
+	want := `remote tag is deleted, run 'sley tag delete <tag>' without --remote`
 	if err == nil || !strings.Contains(out, want) {
 		t.Fatalf("got error %v, output %q, want %q", err, out, want)
 	}
@@ -105,7 +107,7 @@ func TestRegression_TagDeleteRemoteRetry_NotPushed(t *testing.T) {
 	if err == nil || !strings.Contains(out, "remote ref does not exist") {
 		t.Fatalf("got error %v, output %q, want %q", err, out, "remote ref does not exist")
 	}
-	if want := `run "sley tag delete v1.0.0"`; !strings.Contains(out, want) {
+	if want := `if the remote does not have the tag, run 'sley tag delete <tag>' without --remote`; !strings.Contains(out, want) {
 		t.Errorf("got output %q, want %q", out, want)
 	}
 	assertTag(t, dir, "local", true)

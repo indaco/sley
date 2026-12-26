@@ -480,15 +480,16 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 		push    string
 		wantErr string
 		pushed  bool
+		noRef   bool
 	}{
 		{name: "success", check: tag, push: "true", pushed: true},
 		{name: "push error with stderr", check: tag, push: "echo 'remote rejected' >&2; exit 1", pushed: true, wantErr: "remote rejected: exit status 1"},
 		{name: "push error without stderr", check: tag, push: "exit 1", pushed: true, wantErr: "git push --delete tag failed: exit status 1"},
 		{name: "tag on one of two repositories", check: none + "; " + tag, push: "true", pushed: true},
-		{name: "tag not on the remote", check: none, wantErr: gone},
-		{name: "no status line", check: "true", wantErr: gone},
-		{name: "only a longer ref", check: longer, wantErr: gone},
-		{name: "longer ref on one of two repositories", check: none + "; " + longer, wantErr: gone},
+		{name: "tag not on the remote", check: none, wantErr: gone, noRef: true},
+		{name: "no status line", check: "true", wantErr: gone, noRef: true},
+		{name: "only a longer ref", check: longer, wantErr: gone, noRef: true},
+		{name: "longer ref on one of two repositories", check: none + "; " + longer, wantErr: gone, noRef: true},
 		{name: "longer ref that a remote reports as unknown", check: `printf -- '-\t:refs/heads/refs/tags/v1.0.0\t[deleted]\n'; ` + tag, wantErr: gone},
 		{name: "longer ref that a remote reports as up to date", check: `printf -- '=\t:refs/heads/refs/tags/v1.0.0\t[up to date]\n'; ` + tag, wantErr: gone},
 		{name: "push URL with tabs", check: `printf 'To /a\tb\tc\n'; ` + tag, push: "true", pushed: true},
@@ -520,8 +521,8 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 			if gotErr != tt.wantErr {
 				t.Errorf("got error %q, want %q", gotErr, tt.wantErr)
 			}
-			if got := errors.Is(err, ErrNoRemoteRef); got != (tt.wantErr == gone) {
-				t.Errorf("errors.Is(err, ErrNoRemoteRef) got %t, want %t", got, tt.wantErr == gone)
+			if got := errors.Is(err, ErrNoRemoteRef); got != tt.noRef {
+				t.Errorf("errors.Is(err, ErrNoRemoteRef) got %t, want %t", got, tt.noRef)
 			}
 			want := []string{check}
 			if tt.pushed {

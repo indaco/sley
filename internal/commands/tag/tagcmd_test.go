@@ -1446,8 +1446,8 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 	}{
 		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
 		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: "failed to delete remote tag, local tag v1.0.0 kept", noHint: true},
-		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (to delete only the local tag, run "sley tag delete v1.0.0")`},
-		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run "sley tag delete v1.0.0"`},
+		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (if the remote does not have the tag, run 'sley tag delete <tag>' without --remote)`},
+		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run 'sley tag delete <tag>' without --remote`},
 		{name: "no local tag with remote", remote: true, wantErr: "does not exist locally", noHint: true},
 		{name: "no local tag", wantErr: "does not exist locally", noHint: true},
 		{name: "local only", local: true, wantCalls: []string{"local"}},
@@ -1507,6 +1507,15 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 				t.Errorf("runDeleteCmd() got calls %v, want %v", calls, tt.wantCalls)
 			}
 		})
+	}
+}
+
+func TestDeleteCmd_RemoteHelp(t *testing.T) {
+	// The help must not tell to delete the local tag: after other failures the remote still has the tag.
+	const want = "Also delete the tag from remote; if that fails, the local tag stays"
+	flag := NewTagCommand(&mockGitTagOps{}).deleteCmd(nil).Flags[0].(*cli.BoolFlag)
+	if flag.Usage != want {
+		t.Errorf("got usage %q, want %q", flag.Usage, want)
 	}
 }
 
