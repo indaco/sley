@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"net/http/cgi" //nolint:gosec // G504 is about Go before 1.6.3
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -189,11 +190,18 @@ func TestRegression_TagDeleteRemoteKeepsBranch_Config(t *testing.T) {
 
 	t.Run("origin behind remote.origin.proxy", func(t *testing.T) {
 		dir := initTagDeleteRepo(t)
+		backend := filepath.Join(gitOutput(t, dir, "--exec-path"), "git-http-backend")
+		if _, err := os.Stat(backend); err != nil {
+			t.Skipf("this test needs git-http-backend: %v", err)
+		}
+		// A match of NO_PROXY goes around remote.origin.proxy.
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
 		root := t.TempDir()
 		remote := newBareRemote(t, dir, filepath.Join(root, "r.git"), tag)
 		gitOutput(t, remote, "config", "http.receivepack", "true")
 		proxy := httptest.NewServer(&cgi.Handler{
-			Path: filepath.Join(gitOutput(t, dir, "--exec-path"), "git-http-backend"),
+			Path: backend,
 			Env:  []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"},
 		})
 		t.Cleanup(proxy.Close)
