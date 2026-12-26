@@ -42,8 +42,10 @@ plugins:
     # that two or more modules share keeps the prefix of its modules. For push,
     # sign, annotate, signing-key and message-template, it uses the value of the
     # modules when they all agree, and the root value when they do not. When all
-    # agree on "push: true" but not on "sign", push comes from the root. These
-    # rules count the modules that get a tag in the run, not all modules in the
+    # agree on "push: true" but not on "sign", push comes from the root.
+    # A root with "push: true" and "sign: false" still pushes such a tag
+    # unsigned, also when a module has "sign: true". These rules count the
+    # modules that get a tag in the run, not all modules in the
     # commit. A shared tag also counts a module that fails or is refused.
     # "sley bump" reads the settings of each module once, after the pre-bump
     # hooks and before it writes the version. A later change of a module
