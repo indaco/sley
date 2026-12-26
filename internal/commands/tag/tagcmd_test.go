@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1430,6 +1431,67 @@ func TestRunDeleteCmd_DeleteRemoteError(t *testing.T) {
 	err := app.Run(context.Background(), []string{"test", "delete", "v1.0.0", "--remote"})
 	if err == nil {
 		t.Error("runDeleteCmd() expected error for delete remote failure")
+	}
+}
+
+func TestRunDeleteCmd_Order(t *testing.T) {
+	tests := []struct {
+		name      string
+		local     bool
+		remote    bool
+		failing   string
+		wantCalls []string
+		wantErr   bool
+	}{
+		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
+		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: true},
+		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: true},
+		{name: "no local tag with remote", remote: true, wantErr: true},
+		{name: "no local tag", wantErr: true},
+		{name: "local only", local: true, wantCalls: []string{"local"}},
+		{name: "local only failure", local: true, failing: "local", wantCalls: []string{"local"}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			record := func(call string) error {
+				calls = append(calls, call)
+				if call == tt.failing {
+					return fmt.Errorf("%s delete failed", call)
+				}
+				return nil
+			}
+			tc := NewTagCommand(&mockGitTagOps{
+				tagExists:       func(context.Context, string) (bool, error) { return tt.local, nil },
+				deleteTag:       func(context.Context, string) error { return record("local") },
+				deleteRemoteTag: func(context.Context, string) error { return record("remote") },
+			})
+
+			var runErr error
+			app := &cli.Command{
+				Name:  "delete",
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "remote"}},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					runErr = tc.runDeleteCmd(ctx, cmd, nil)
+					return nil
+				},
+			}
+			args := []string{"delete", "v1.0.0"}
+			if tt.remote {
+				args = append(args, "--remote")
+			}
+			if err := app.Run(t.Context(), args); err != nil {
+				t.Fatalf("app.Run() unexpected error: %v", err)
+			}
+
+			if (runErr != nil) != tt.wantErr {
+				t.Errorf("runDeleteCmd() got error %v, want error %t", runErr, tt.wantErr)
+			}
+			if !slices.Equal(calls, tt.wantCalls) {
+				t.Errorf("runDeleteCmd() got calls %v, want %v", calls, tt.wantCalls)
+			}
+		})
 	}
 }
 
