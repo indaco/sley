@@ -465,8 +465,8 @@ func TestOSGitTagOperations_DeleteTag(t *testing.T) {
 func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 	const (
 		ref    = "refs/tags/v1.0.0"
-		check  = "git push --dry-run --no-verify --porcelain --force-with-lease=" + ref + ": origin --delete " + ref
-		push   = "git push origin --delete " + ref
+		check  = "git push --recurse-submodules=no --dry-run --no-verify --porcelain --force-with-lease=" + ref + ": origin --delete " + ref
+		push   = "git push --recurse-submodules=no origin --delete " + ref
 		tag    = `printf 'To /a\n!\t(delete):refs/tags/v1.0.0\t[rejected] (stale info)\nDone\n'; exit 1`
 		none   = `printf 'To /a\n-\t:refs/tags/v1.0.0\t[deleted]\nDone\n'`
 		longer = `printf 'To /a\n!\t(delete):refs/heads/refs/tags/v1.0.0\t[rejected] (stale info)\nDone\n'; exit 1`

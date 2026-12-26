@@ -177,6 +177,16 @@ func TestRegression_TagDeleteRemoteKeepsBranch_Config(t *testing.T) {
 		assertRemoteRefs(t, remote)
 	})
 
+	t.Run("push.recurseSubmodules that pushes nothing", func(t *testing.T) {
+		dir := initTagDeleteRepo(t)
+		remote := newBareRemote(t, dir, t.TempDir(), tag)
+		gitOutput(t, dir, "remote", "add", "origin", remote)
+		gitOutput(t, dir, "config", "push.recurseSubmodules", "only")
+
+		assertTagDelete(t, dir, "")
+		assertRemoteRefs(t, remote)
+	})
+
 	t.Run("origin behind remote.origin.proxy", func(t *testing.T) {
 		dir := initTagDeleteRepo(t)
 		root := t.TempDir()

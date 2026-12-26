@@ -208,6 +208,9 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 	return nil
 }
 
+// noSubmodules is for both the delete and its dry run, so that they agree.
+const noSubmodules = "--recurse-submodules=no"
+
 func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) error {
 	// git can read a short name as a branch of the remote, and delete it
 	ref := "refs/tags/" + name
@@ -216,7 +219,8 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 		return err
 	}
 
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", "--delete", ref)
+	// With push.recurseSubmodules=only, git pushes no tag and exits 0
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, "origin", "--delete", ref)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -236,7 +240,7 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
 	// The empty lease rejects each ref that exists. Each status line names the ref
 	// that the delete matched.
-	cmd := g.execCommandContext(ctx, "git", "push", "--dry-run", "--no-verify", "--porcelain",
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, "--dry-run", "--no-verify", "--porcelain",
 		"--force-with-lease="+ref+":", "origin", "--delete", ref)
 	// The code reads a message of git, which must not be translated
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
