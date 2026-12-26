@@ -6,12 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/indaco/sley/internal/clix"
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
@@ -1430,6 +1432,91 @@ func TestRunDeleteCmd_DeleteRemoteError(t *testing.T) {
 	err := app.Run(context.Background(), []string{"test", "delete", "v1.0.0", "--remote"})
 	if err == nil {
 		t.Error("runDeleteCmd() expected error for delete remote failure")
+	}
+}
+
+func TestRunDeleteCmd_Order(t *testing.T) {
+	tests := []struct {
+		name      string
+		local     bool
+		remote    bool
+		failing   string
+		wantCalls []string
+		wantErr   string
+		noHint    bool
+	}{
+		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
+		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: "failed to delete remote tag, local tag v1.0.0 kept", noHint: true},
+		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (if no push URL of origin shows the tag with 'git ls-remote --tags <push-url>', run 'sley tag delete <tag-name>' without --remote)`},
+		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run 'sley tag delete <tag-name>' without --remote`},
+		{name: "no local tag with remote", remote: true, wantErr: "does not exist locally", noHint: true},
+		{name: "no local tag", wantErr: "does not exist locally", noHint: true},
+		{name: "local only", local: true, wantCalls: []string{"local"}},
+		{name: "local only failure", local: true, failing: "local", wantCalls: []string{"local"}, wantErr: "failed to delete local tag", noHint: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			record := func(call string) error {
+				calls = append(calls, call)
+				if call == tt.failing {
+					return fmt.Errorf("%s delete failed", call)
+				}
+				return nil
+			}
+			tc := NewTagCommand(&mockGitTagOps{
+				tagExists: func(context.Context, string) (bool, error) { return tt.local, nil },
+				deleteTag: func(context.Context, string) error { return record("local") },
+				deleteRemoteTag: func(context.Context, string) error {
+					if tt.failing == "missing" {
+						calls = append(calls, "remote")
+						return fmt.Errorf("unable to delete: %w", core.ErrNoRemoteRef)
+					}
+					return record("remote")
+				},
+			})
+
+			var runErr error
+			app := &cli.Command{
+				Name:  "delete",
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "remote"}},
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					runErr = tc.runDeleteCmd(ctx, cmd, nil)
+					return nil
+				},
+			}
+			args := []string{"delete", "v1.0.0"}
+			if tt.remote {
+				args = append(args, "--remote")
+			}
+			if err := app.Run(t.Context(), args); err != nil {
+				t.Fatalf("app.Run() unexpected error: %v", err)
+			}
+
+			var got string
+			if runErr != nil {
+				got = runErr.Error()
+			}
+			if (got == "") != (tt.wantErr == "") || !strings.Contains(got, tt.wantErr) {
+				t.Errorf("runDeleteCmd() got error %q, want %q", got, tt.wantErr)
+			}
+			if tt.noHint && strings.Contains(got, "sley tag delete") {
+				t.Errorf("runDeleteCmd() got error %q, want no recovery command", got)
+			}
+			if !slices.Equal(calls, tt.wantCalls) {
+				t.Errorf("runDeleteCmd() got calls %v, want %v", calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestDeleteCmd_RemoteHelp(t *testing.T) {
+	// The help must not tell to delete the local tag: after other failures the remote still has the tag.
+	const want = "Also delete the tag from remote; if that fails, the local tag stays"
+	flag := NewTagCommand(&mockGitTagOps{}).deleteCmd(nil).Flags[0].(*cli.BoolFlag)
+	if flag.Usage != want {
+		t.Errorf("got usage %q, want %q", flag.Usage, want)
 	}
 }
 

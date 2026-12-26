@@ -91,6 +91,7 @@ func TestRegression_TagDeleteRemoteKeepsBranch_PushURL(t *testing.T) {
 		tag     = "refs/tags/v1.0.0"
 		branch  = "refs/heads/refs/tags/v1.0.0"
 		missing = "remote ref does not exist"
+		taken   = "also matches a different ref"
 	)
 
 	// Each list has the refs that the repository has in addition to main.
@@ -103,7 +104,7 @@ func TestRegression_TagDeleteRemoteKeepsBranch_PushURL(t *testing.T) {
 		{name: "tag only on the fetch repository", fetch: []string{tag}, push: [][]string{nil}, refusal: missing},
 		{name: "tag only on the push repository", push: [][]string{{tag}}},
 		{name: "tag only on the second push repository", push: [][]string{nil, {tag}}},
-		{name: "branch that starts with refs/tags/ on the second push repository", push: [][]string{{tag}, {branch}}, refusal: missing},
+		{name: "branch that starts with refs/tags/ on the second push repository", push: [][]string{{tag}, {branch}}, refusal: taken},
 		{name: "tag and that branch on the second push repository", push: [][]string{{tag}, {tag, branch}}, refusal: "matches more than one"},
 		{name: "longer ref that the delete cannot match", push: [][]string{{tag}, {"refs/foo/refs/tags/v1.0.0"}}},
 	}

@@ -134,6 +134,9 @@ type GitTagOperations interface {
 	DeleteRemoteTag(ctx context.Context, name string) error
 }
 
+// ErrNoRemoteRef is the refusal to delete a tag that no repository of the remote reports.
+var ErrNoRemoteRef = errors.New("remote ref does not exist")
+
 // ErrNotInCommit reports a file that the last commit does not have.
 var ErrNotInCommit = errors.New("the commit does not have the file")
 

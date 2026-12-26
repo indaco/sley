@@ -270,8 +270,12 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 	}
 	// A remote helper that does not report the rejection gives the same line as
 	// for a missing tag, so both are refused.
-	if !found || other {
-		return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
+	if !found {
+		return fmt.Errorf("unable to delete %q: %w", ref, core.ErrNoRemoteRef)
+	}
+	// The remote has the tag, so this is not ErrNoRemoteRef
+	if other {
+		return fmt.Errorf("unable to delete %q: the name also matches a different ref on the remote", ref)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package tag
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -126,7 +127,7 @@ func (tc *TagCommand) deleteCmd(cfg *config.Config) *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "remote",
-				Usage: "Also delete the tag from remote",
+				Usage: "Also delete the tag from remote; if that fails, the local tag stays",
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -403,17 +404,26 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 		return fmt.Errorf("tag %s does not exist locally", tagName)
 	}
 
-	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
-		return fmt.Errorf("failed to delete local tag: %w", err)
-	}
-	printer.PrintFaint(fmt.Sprintf("Deleted local tag %s", printer.Info(tagName)))
-
+	// The remote goes first: a failure that leaves the tag there also leaves the local tag, for a second run.
 	if cmd.Bool("remote") {
 		if err := tc.gitOps.DeleteRemoteTag(ctx, tagName); err != nil {
-			return fmt.Errorf("failed to delete remote tag: %w", err)
+			// A second run stops in the same place for this refusal
+			if errors.Is(err, core.ErrNoRemoteRef) {
+				return fmt.Errorf("failed to delete remote tag, local tag %s kept (if no push URL of origin shows the tag with 'git ls-remote --tags <push-url>', run 'sley tag delete <tag-name>' without --remote): %w", tagName, err)
+			}
+			return fmt.Errorf("failed to delete remote tag, local tag %s kept: %w", tagName, err)
 		}
 		printer.PrintFaint(fmt.Sprintf("Deleted remote tag %s", printer.Info(tagName)))
 	}
+
+	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
+		// A second run with --remote would stop at the missing remote tag
+		if cmd.Bool("remote") {
+			return fmt.Errorf("failed to delete local tag (the remote tag is deleted, run 'sley tag delete <tag-name>' without --remote): %w", err)
+		}
+		return fmt.Errorf("failed to delete local tag: %w", err)
+	}
+	printer.PrintFaint(fmt.Sprintf("Deleted local tag %s", printer.Info(tagName)))
 
 	return nil
 }
