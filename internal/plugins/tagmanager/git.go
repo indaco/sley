@@ -150,9 +150,31 @@ func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
 	return tag, nil
 }
 
+// pushesSubmodulesOnly reports that git push uses the "only" mode.
+func (g *OSGitTagOperations) pushesSubmodulesOnly(ctx context.Context) bool {
+	// git push makes one mode from the two keys, and the last one wins
+	cmd := g.execCommandContext(ctx, "git", "config", "--get-regexp", `^(push\.recursesubmodules|submodule\.recurse)$`)
+	// git config reads GIT_CONFIG, but git push does not
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_CONFIG=") })
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	lines := strings.TrimSpace(string(out))
+	return lines[strings.LastIndex(lines, "\n")+1:] == "push.recursesubmodules only"
+}
+
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
+	// With push.followTags, git also pushes other local tags. Unlike
+	// --no-follow-tags, -c also reaches the push that git starts in a submodule.
+	args := []string{"-c", "push.followTags=false", "push"}
+	// With "only", git pushes no tag and exits 0. "check" pushes the tag, but
+	// still stops if a submodule commit is not on a remote.
+	if g.pushesSubmodulesOnly(ctx) {
+		args = append(args, "--recurse-submodules=check")
+	}
 	// A leading "+" in a short name forces the push
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", "refs/tags/"+name)
+	cmd := g.execCommandContext(ctx, "git", append(args, "origin", "refs/tags/"+name)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -208,7 +230,7 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 	return nil
 }
 
-// These flags are for both the delete and its dry run, so that they agree.
+// The delete and its dry run use the same flags, so that they agree.
 const (
 	noSubmodules = "--recurse-submodules=no"
 	// With push.followTags, the delete also pushes other local tags
