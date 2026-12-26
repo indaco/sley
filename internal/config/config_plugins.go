@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // PluginConfig holds configuration for all built-in plugins.
 type PluginConfig struct {
 	CommitParser       bool                      `yaml:"commit-parser"`
@@ -112,7 +114,8 @@ func (c *TagManagerConfig) GetMessageTemplate() string {
 
 // GetCommitMessageTemplate returns the commit message template with default "chore(release): {tag}".
 func (c *TagManagerConfig) GetCommitMessageTemplate() string {
-	if c.CommitMessageTemplate == "" {
+	// git refuses a blank message, after the version file is written
+	if strings.TrimSpace(c.CommitMessageTemplate) == "" {
 		return "chore(release): {tag}"
 	}
 	return c.CommitMessageTemplate

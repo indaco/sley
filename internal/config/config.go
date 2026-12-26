@@ -294,6 +294,11 @@ func mergeTagManager(rootPlugins, modulePlugins *PluginConfig) *TagManagerConfig
 		return pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *TagManagerConfig { return p.TagManager })
 	}
 	root, module := rootPlugins.TagManager, modulePlugins.TagManager
+	// A blank template is not set
+	commitTemplate := module.CommitMessageTemplate
+	if strings.TrimSpace(commitTemplate) == "" {
+		commitTemplate = root.CommitMessageTemplate
+	}
 	return &TagManagerConfig{
 		Enabled:               root.Enabled,
 		AutoCreate:            cmp.Or(module.AutoCreate, root.AutoCreate),
@@ -304,7 +309,7 @@ func mergeTagManager(rootPlugins, modulePlugins *PluginConfig) *TagManagerConfig
 		Sign:                  cmp.Or(module.Sign, root.Sign),
 		SigningKey:            cmp.Or(module.SigningKey, root.SigningKey),
 		MessageTemplate:       cmp.Or(module.MessageTemplate, root.MessageTemplate),
-		CommitMessageTemplate: cmp.Or(module.CommitMessageTemplate, root.CommitMessageTemplate),
+		CommitMessageTemplate: commitTemplate,
 	}
 }
 

@@ -16,6 +16,9 @@ plugins:
 
     # Automatic tagging during bump
     # Default is false - use `sley tag create` for manual workflow
+    # The release commit takes all modified and untracked files that git does not
+    # ignore, not only the files of the bump. With push: true, the push of the
+    # tag publishes that commit.
     auto-create: false
     push: false
 
@@ -30,6 +33,12 @@ plugins:
     # subject is "chore(release): N tags" and the body lists the tags. A custom
     # template keeps its subject. A commit-msg hook can reject a long subject.
     # Then no tag is created.
+    # A .sley.yaml of a module can set each option. A missing option comes from
+    # the root, and an empty value means "not set".
+    # "enabled" in a module has no effect.
+    # A commit for one module uses the template of that module. A commit for two
+    # or more modules uses the template of the root. A tag that two or more
+    # modules share also uses the root settings.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)
@@ -47,4 +56,4 @@ plugins:
     # GPG Signing (optional)
     # Requires git to be configured with a GPG signing key
     sign: false
-    signing-key: "" # Optional: specific GPG key ID (uses git default if empty)
+    signing-key: "" # Optional: specific GPG key ID (uses git default if empty; in a module, empty means not set)

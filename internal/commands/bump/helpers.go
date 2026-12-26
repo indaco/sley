@@ -298,9 +298,14 @@ func commitReleases(tm tagmanager.TagManager, tagged []release, data []tagmanage
 }
 
 // createReleaseTags creates one tag for each distinct tag name that is not
-// blocked. data has one entry for each release.
+// blocked. data has one entry for each release. A tag of two or more releases
+// uses the settings of the root, so the order of the modules has no effect.
 func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, blocked map[string]error, silent bool) error {
 	var errs []error
+	uses := map[string]int{}
+	for i := range data {
+		uses[data[i].Tag]++
+	}
 	seen := map[string]bool{}
 	for i := range releases {
 		tagName := data[i].Tag
@@ -312,7 +317,7 @@ func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagm
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, createReleaseTag(tm, releases[i], silent))
+		errs = append(errs, createReleaseTag(tm, releases[i], uses[tagName] > 1, silent))
 	}
 	return errors.Join(errs...)
 }
@@ -526,13 +531,20 @@ func printCommitResult(committed bool, data []tagmanager.TemplateData, failed []
 	printWarning(fmt.Sprintf("Modules with errors have no tag of their own: %s. The release commit can include their files", strings.Join(names, ", ")), silent)
 }
 
-// createReleaseTag creates the tag of one release, with the prefix of its module.
-func createReleaseTag(tm tagmanager.TagManager, r release, silent bool) error {
+// createReleaseTag creates the tag of one release, with the settings of its
+// module. A shared tag keeps the prefix of the module and no other setting.
+func createReleaseTag(tm tagmanager.TagManager, r release, shared, silent bool) error {
+	root := tm.GetConfig()
 	restore, err := applyModuleTagConfig(tm, r.path, r.cfg)
 	if err != nil {
 		return fmt.Errorf("failed to set the tag settings for %q: %w", r.path, err)
 	}
 	defer restore()
+	if plugin, ok := tm.(*tagmanager.TagManagerPlugin); ok && shared {
+		cfg := *root
+		cfg.Prefix = plugin.GetConfig().Prefix
+		plugin.SetConfig(&cfg)
+	}
 
 	tagName := tm.FormatTagName(r.version)
 	message := fmt.Sprintf("Release %s (%s bump)", r.version.String(), r.bumpType)
