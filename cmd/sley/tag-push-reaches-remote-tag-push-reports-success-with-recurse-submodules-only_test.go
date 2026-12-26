@@ -31,8 +31,8 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 		gitConfig bool
 		// followTags sets push.followTags with a second annotated tag
 		followTags bool
-		args      []string
-		tags      []string
+		args       []string
+		tags       []string
 	}{
 		{name: "tag push with a name", config: enabled, files: one, localTag: "v1.0.0",
 			args: []string{"tag", "push", "v1.0.0"}, tags: []string{"v1.0.0"}},
