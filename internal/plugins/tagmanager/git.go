@@ -246,8 +246,8 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 	// that the delete matched.
 	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, noFollowTags, "--dry-run", "--no-verify", "--porcelain",
 		"--force-with-lease="+ref+":", "origin", "--delete", ref)
-	// A remote helper with no dry run fails here, also for a missing tag, with the
-	// message of git. Nothing is deleted.
+	// A remote helper with no dry run can fail here, for example for a missing
+	// tag, with the message of git. Nothing is deleted.
 	// The code reads a message of git, which must not be translated
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	var stdout, stderr bytes.Buffer
@@ -268,8 +268,8 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 			return fmt.Errorf("git push --dry-run failed: %w", err)
 		}
 	}
-	// A remote helper that reports the tag as unknown gives the same line as a
-	// missing tag, so both are refused.
+	// A remote helper that does not report the rejection gives the same line as
+	// for a missing tag, so both are refused.
 	if !found || other {
 		return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
 	}
@@ -282,7 +282,7 @@ func rejectedRefs(output, ref string) (found, other bool) {
 	for line := range strings.Lines(output) {
 		// A status line has the flag, "<from>:<to>" and the summary, with tabs
 		// between them. Each flag counts: "!" is a rejected ref, and "-" or "="
-		// can be a ref that a remote helper does not reject.
+		// can be a ref for which a remote helper does not report the rejection.
 		fields := strings.Split(line, "\t")
 		if len(fields) < 3 {
 			continue
