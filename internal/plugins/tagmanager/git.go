@@ -165,7 +165,7 @@ func (g *OSGitTagOperations) pushesSubmodulesOnly(ctx context.Context) bool {
 }
 
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
-	args := []string{"push"}
+	args := []string{"push", noFollowTags}
 	// With "only", git pushes no tag and exits 0. "check" pushes the tag, but
 	// still stops if a submodule commit is not on a remote.
 	if g.pushesSubmodulesOnly(ctx) {
@@ -228,10 +228,10 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 	return nil
 }
 
-// These flags are for both the delete and its dry run, so that they agree.
+// The delete and its dry run use the same flags, so that they agree.
 const (
 	noSubmodules = "--recurse-submodules=no"
-	// With push.followTags, the delete also pushes other local tags
+	// With push.followTags, a push or a delete also pushes other local tags
 	noFollowTags = "--no-follow-tags"
 )
 
