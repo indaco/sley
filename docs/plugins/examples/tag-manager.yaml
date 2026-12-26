@@ -47,8 +47,10 @@ plugins:
     # unsigned, also when a module has "sign: true". These rules count the
     # modules that get a tag in the run, not all modules in the
     # commit. A shared tag also counts a module that fails or is refused.
-    # "sley bump" reads the settings of each module once, after the pre-bump
-    # hooks and before it writes the version. A later change of a module
+    # "sley bump" reads the root .sley.yaml when it starts, so a change that a
+    # pre-bump hook makes to it has no effect on that run. It reads the settings
+    # of each module once, after the pre-bump hooks and before it writes the
+    # version. A later change of a module
     # .sley.yaml, also by a post-bump hook, does not change the commit and tag
     # settings or the post-bump extensions of that run.
     # "sley tag create --all" uses the same rule for a shared tag. It counts
