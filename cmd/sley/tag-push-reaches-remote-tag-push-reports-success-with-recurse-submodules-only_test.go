@@ -90,6 +90,8 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 			gitOutput(t, lib, "add", "new")
 			gitOutput(t, lib, "-c", "user.name=test", "-c", "user.email=test@example.com",
 				"-c", "commit.gpgsign=false", "commit", "-qm", "not pushed")
+			// git pushes a submodule tag with this name, if it pushes the submodule
+			gitOutput(t, lib, "-c", "tag.gpgsign=false", "tag", "v2.0.0")
 			gitOutput(t, dir, "add", "lib")
 			gitOutput(t, dir, "commit", "-qm", "update the submodule")
 			gitOutput(t, dir, "tag", "v2.0.0")
@@ -100,6 +102,10 @@ func TestRegression_TagPushKeepsSubmoduleCheck(t *testing.T) {
 				t.Errorf("got error %v and output %q, want a refused push", err, out)
 			}
 			assertRemoteRefs(t, remote)
+			libRemote := gitOutput(t, lib, "remote", "get-url", "origin")
+			if tags := gitOutput(t, libRemote, "tag"); tags != "" {
+				t.Errorf("got tags %q on the submodule remote, want none", tags)
+			}
 		})
 	}
 }
