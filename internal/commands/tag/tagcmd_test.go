@@ -2233,7 +2233,10 @@ func TestResolveModuleConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := defaultTagEnabledConfig(t)
 
-			gotCfg, gotModuleDir := resolveModuleConfig(cfg, tt.path)
+			gotCfg, gotModuleDir, err := resolveModuleConfig(cfg, tt.path)
+			if err != nil {
+				t.Fatalf("resolveModuleConfig() error = %v", err)
+			}
 			if gotCfg == nil {
 				t.Fatal("resolveModuleConfig() returned nil config")
 			}

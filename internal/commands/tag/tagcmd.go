@@ -16,6 +16,7 @@ import (
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/printer"
 	"github.com/indaco/sley/internal/semver"
+	"github.com/indaco/sley/internal/workspace"
 	"github.com/urfave/cli/v3"
 )
 
@@ -138,7 +139,9 @@ func (tc *TagCommand) deleteCmd(cfg *config.Config) *cli.Command {
 
 // resolveModuleConfig loads and merges per-module config for a given version path.
 // Returns the effective config and the module's relative directory path.
-func resolveModuleConfig(cfg *config.Config, path string) (*config.Config, string) {
+// A module config that does not load is an error: the root settings can publish
+// a tag that the module does not permit.
+func resolveModuleConfig(cfg *config.Config, path string) (*config.Config, string, error) {
 	moduleDir := filepath.Dir(path)
 	// Make the module directory relative to CWD so tag prefixes use
 	// relative paths (e.g., "cobra/v0.1.0" not "/abs/path/cobra/v0.1.0").
@@ -148,13 +151,16 @@ func resolveModuleConfig(cfg *config.Config, path string) (*config.Config, strin
 		}
 	}
 	if moduleDir == "." || moduleDir == "" {
-		return cfg, ""
+		return cfg, "", nil
 	}
 	moduleCfg, err := config.LoadConfigFromDir(moduleDir)
-	if err != nil || moduleCfg == nil {
-		return cfg, moduleDir
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to load module config %s: %w", filepath.Join(moduleDir, ".sley.yaml"), err)
 	}
-	return config.MergeConfig(cfg, moduleCfg), moduleDir
+	if moduleCfg == nil {
+		return cfg, moduleDir, nil
+	}
+	return config.MergeConfig(cfg, moduleCfg), moduleDir, nil
 }
 
 // runCreateCmd creates a git tag for the current version.
@@ -189,7 +195,10 @@ func (tc *TagCommand) createTagForPath(ctx context.Context, cmd *cli.Command, cf
 		return fmt.Errorf("failed to read version from %s: %w", path, err)
 	}
 
-	effectiveCfg, modulePath := resolveModuleConfig(cfg, path)
+	effectiveCfg, modulePath, err := resolveModuleConfig(cfg, path)
+	if err != nil {
+		return err
+	}
 	tmConfig := buildTagManagerConfig(effectiveCfg)
 	prefix := tagmanager.InterpolatePrefix(tmConfig.Prefix, modulePath)
 	tagName := prefix + version.String()
@@ -234,20 +243,22 @@ func (tc *TagCommand) createTagsForAllModules(ctx context.Context, cmd *cli.Comm
 
 	shouldPush := cmd.Bool("push")
 
-	for _, mod := range execCtx.Modules {
+	// All module configs load before the first tag, so an invalid one publishes nothing.
+	tags, err := planModuleTags(cfg, execCtx.Modules)
+	if err != nil {
+		return err
+	}
+
+	for i, mod := range execCtx.Modules {
 		printer.PrintFaint(fmt.Sprintf("Processing module %s %s", printer.Info(mod.Name), printer.Faint("("+mod.RelPath+")")))
 
-		version, err := semver.ReadVersion(mod.Path)
-		if err != nil {
-			printer.PrintError(fmt.Sprintf("  Failed to read version for module %q: %v", mod.Name, err))
+		plan := tags[i]
+		if plan.err != nil {
+			printer.PrintError(fmt.Sprintf("  Failed to read version for module %q: %v", mod.Name, plan.err))
 			failedModules = append(failedModules, mod.Name)
 			continue
 		}
-
-		effectiveCfg, modulePath := resolveModuleConfig(cfg, mod.Path)
-		tmConfig := buildTagManagerConfig(effectiveCfg)
-		prefix := tagmanager.InterpolatePrefix(tmConfig.Prefix, modulePath)
-		tagName := prefix + version.String()
+		tmConfig, tagName := plan.config, plan.name
 
 		exists, err := tc.gitOps.TagExists(ctx, tagName)
 		if err != nil {
@@ -262,8 +273,7 @@ func (tc *TagCommand) createTagsForAllModules(ctx context.Context, cmd *cli.Comm
 
 		message := cmd.String("message")
 		if message == "" {
-			data := tagmanager.NewTemplateData(version, prefix, modulePath)
-			message = tagmanager.FormatMessage(tmConfig.MessageTemplate, data)
+			message = tagmanager.FormatMessage(tmConfig.MessageTemplate, plan.data)
 		}
 
 		if err := tc.createTag(ctx, tagName, message, tmConfig); err != nil {
@@ -291,6 +301,46 @@ func (tc *TagCommand) createTagsForAllModules(ctx context.Context, cmd *cli.Comm
 	}
 
 	return nil
+}
+
+// moduleTag is the tag of one module in a run of "tag create --all".
+type moduleTag struct {
+	name   string
+	config *tagmanager.Config
+	data   tagmanager.TemplateData
+	err    error // the version did not read, so there is no tag name
+}
+
+// planModuleTags gives one tag for each module. A tag name that two or more
+// modules share uses the settings of the root, so their order has no effect.
+func planModuleTags(cfg *config.Config, modules []*workspace.Module) ([]moduleTag, error) {
+	tags := make([]moduleTag, len(modules))
+	uses := map[string]int{}
+	for i, mod := range modules {
+		effectiveCfg, modulePath, err := resolveModuleConfig(cfg, mod.Path)
+		if err != nil {
+			return nil, err
+		}
+		version, err := semver.ReadVersion(mod.Path)
+		if err != nil {
+			tags[i].err = err
+			continue
+		}
+		tmConfig := buildTagManagerConfig(effectiveCfg)
+		prefix := tagmanager.InterpolatePrefix(tmConfig.Prefix, modulePath)
+		tags[i] = moduleTag{
+			name:   prefix + version.String(),
+			config: tmConfig,
+			data:   tagmanager.NewTemplateData(version, prefix, modulePath),
+		}
+		uses[tags[i].name]++
+	}
+	for i := range tags {
+		if uses[tags[i].name] > 1 {
+			tags[i].config = buildTagManagerConfig(cfg)
+		}
+	}
+	return tags, nil
 }
 
 // createTag creates a tag based on the configuration.
@@ -321,7 +371,10 @@ func (tc *TagCommand) runListCmd(ctx context.Context, cmd *cli.Command, cfg *con
 		if err != nil {
 			return err
 		}
-		effectiveCfg, modulePath = resolveModuleConfig(cfg, path)
+		effectiveCfg, modulePath, err = resolveModuleConfig(cfg, path)
+		if err != nil {
+			return err
+		}
 	}
 	prefix := tagmanager.InterpolatePrefix(getTagPrefix(effectiveCfg), modulePath)
 	pattern := prefix + "*"
@@ -367,7 +420,10 @@ func (tc *TagCommand) runPushCmd(ctx context.Context, cmd *cli.Command, cfg *con
 			return fmt.Errorf("failed to read version from %s: %w", path, err)
 		}
 
-		effectiveCfg, modulePath := resolveModuleConfig(cfg, path)
+		effectiveCfg, modulePath, err := resolveModuleConfig(cfg, path)
+		if err != nil {
+			return err
+		}
 		prefix := tagmanager.InterpolatePrefix(getTagPrefix(effectiveCfg), modulePath)
 		tagName = prefix + version.String()
 	}

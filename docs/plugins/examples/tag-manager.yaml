@@ -43,6 +43,11 @@ plugins:
     # of its modules. These rules count the modules that get a tag in the run,
     # not all modules in the commit. A shared tag also counts a module that
     # fails or is refused.
+    # "sley tag create --all" also gives a shared tag the root settings. It counts
+    # each selected module whose version it can read: "auto-create" and
+    # "tag-prereleases" have no effect there. --push and --message win.
+    # "sley tag create", "list" and "push" without a tag name stop when the
+    # .sley.yaml of the module is invalid. "create --all" then makes no tag.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)

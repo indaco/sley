@@ -232,3 +232,30 @@ func TestRegression_BumpModuleTagSettingsInheritedByTagCommands(t *testing.T) {
 		}
 	})
 }
+
+func TestRegression_TagCreateModuleSettings(t *testing.T) {
+	root := tagSection("auto-create: true", "annotate: false")
+
+	t.Run("an invalid module config stops the run", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, root, tagSection("push: ["))
+		out, err := runSley(t, dir, "tag", "create", "--all")
+		if err == nil || !strings.Contains(out, "failed to load module config cobra/.sley.yaml") {
+			t.Errorf("got error %v, output: %s", err, out)
+		}
+		want := `tags=[] remote=[] subject="init" cobra=1.0.0`
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
+
+	t.Run("a shared tag uses the root settings", func(t *testing.T) {
+		dir, remote := setupModuleSettingsRepo(t, root, tagSection("annotate: true", "push: true"))
+		if out, err := runSley(t, dir, "tag", "create", "--all"); err != nil {
+			t.Fatalf("sley tag create --all: %v, output: %s", err, out)
+		}
+		want := `tags=[v1.0.0:commit] remote=[] subject="init" cobra=1.0.0`
+		if got := releaseState(t, dir, remote); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	})
+}
