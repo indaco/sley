@@ -2,7 +2,6 @@ package bump
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,15 +15,8 @@ import (
 // The module has a tag-manager section; option is its tag-prereleases line.
 func chdirModule(t *testing.T, option string) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "api"), 0o755); err != nil {
-		t.Fatalf("failed to create module: %v", err)
-	}
 	content := "path: .version\nplugins:\n  tag-manager:\n    enabled: true\n    auto-create: true\n" + option
-	if err := os.WriteFile(filepath.Join(dir, "api", ".sley.yaml"), []byte(content), 0o644); err != nil {
-		t.Fatalf("failed to write module config: %v", err)
-	}
-	t.Chdir(dir)
+	writeModuleConfigs(t, map[string]string{"api": content})
 }
 
 func TestCommitAndTagAfterBump_TagPrereleases(t *testing.T) {

@@ -258,6 +258,8 @@ func initTagPrefixRepo(t *testing.T, dir string, files map[string]string) {
 	gitOutput(t, dir, "config", "user.email", "test@example.com")
 	gitOutput(t, dir, "config", "commit.gpgsign", "false")
 	gitOutput(t, dir, "config", "tag.gpgsign", "false")
+	// A global hook of the developer must not run on the test commits
+	gitOutput(t, dir, "config", "core.hooksPath", ".git/hooks")
 	gitOutput(t, dir, "add", "-A")
 	gitOutput(t, dir, "commit", "-qm", "init")
 }

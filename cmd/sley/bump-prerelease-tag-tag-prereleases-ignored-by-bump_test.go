@@ -32,9 +32,7 @@ func TestRegression_BumpTagPrereleases(t *testing.T) {
 				".version":   "1.0.0\n",
 				".sley.yaml": config + tt.option,
 			})
-			gitOutput(t, dir, "config", "core.hooksPath", ".git/hooks")
-			writeVersionFile(t, dir, "1.0.5")
-			gitOutput(t, dir, "add", ".version")
+			stageVersion(t, dir, ".version", "1.0.5")
 
 			out, err := runSley(t, dir, append([]string{"bump"}, tt.args...)...)
 			if err != nil {
