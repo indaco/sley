@@ -184,6 +184,17 @@ func TestRegression_TagDeleteRemoteKeepsBranch_Config(t *testing.T) {
 		assertRemoteRefs(t, remote)
 	})
 
+	t.Run("push.followTags with a tag that is not on the remote", func(t *testing.T) {
+		dir := initTagDeleteRepo(t)
+		remote := newBareRemote(t, dir, t.TempDir(), tag)
+		gitOutput(t, dir, "remote", "add", "origin", remote)
+		gitOutput(t, dir, "tag", "-a", "v0.9.0", "-m", "not pushed")
+		gitOutput(t, dir, "config", "push.followTags", "true")
+
+		assertTagDelete(t, dir, "")
+		assertRemoteRefs(t, remote)
+	})
+
 	t.Run("origin behind remote.origin.proxy", func(t *testing.T) {
 		dir := initTagDeleteRepo(t)
 		backend := filepath.Join(gitOutput(t, dir, "--exec-path"), "git-http-backend")

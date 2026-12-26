@@ -208,8 +208,12 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 	return nil
 }
 
-// noSubmodules is for both the delete and its dry run, so that they agree.
-const noSubmodules = "--recurse-submodules=no"
+// These flags are for both the delete and its dry run, so that they agree.
+const (
+	noSubmodules = "--recurse-submodules=no"
+	// With push.followTags, the delete also pushes other local tags
+	noFollowTags = "--no-follow-tags"
+)
 
 func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) error {
 	// git can read a short name as a branch of the remote, and delete it
@@ -220,7 +224,7 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 	}
 
 	// With push.recurseSubmodules=only, git pushes no tag and exits 0
-	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, "origin", "--delete", ref)
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, noFollowTags, "origin", "--delete", ref)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -240,7 +244,7 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
 	// The empty lease rejects each ref that exists. Each status line names the ref
 	// that the delete matched.
-	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, "--dry-run", "--no-verify", "--porcelain",
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, noFollowTags, "--dry-run", "--no-verify", "--porcelain",
 		"--force-with-lease="+ref+":", "origin", "--delete", ref)
 	// A remote helper with no dry run fails here, also for a missing tag, with the
 	// message of git. Nothing is deleted.
