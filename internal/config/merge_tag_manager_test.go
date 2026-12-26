@@ -78,3 +78,23 @@ func TestTagManagerConfig_GetPushAndSign(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeConfig_BlankCommitTemplate(t *testing.T) {
+	section := func(template string) *Config {
+		return &Config{Plugins: &PluginConfig{TagManager: &TagManagerConfig{CommitMessageTemplate: template}}}
+	}
+
+	got := MergeConfig(section("root {tag}"), section("  \t")).Plugins.TagManager.CommitMessageTemplate
+
+	if got != "root {tag}" {
+		t.Errorf("got %q, want %q", got, "root {tag}")
+	}
+}
+
+func TestTagManagerConfig_GetCommitMessageTemplate_Blank(t *testing.T) {
+	cfg := &TagManagerConfig{CommitMessageTemplate: "  "}
+
+	if got, want := cfg.GetCommitMessageTemplate(), "chore(release): {tag}"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

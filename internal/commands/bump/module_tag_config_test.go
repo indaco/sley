@@ -204,3 +204,59 @@ func TestCommitReleases_InvalidModuleConfig(t *testing.T) {
 		t.Errorf("got committed %v, error %v, writes %q; want an error and no write", committed, err, log)
 	}
 }
+
+// Modules that share a tag name get one tag, with the settings of the root, so
+// the order of the modules does not change the result.
+func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
+	const (
+		off     = "    push: false\n    sign: false\n    annotate: false\n"
+		on      = "    push: true\n    sign: true\n"
+		ownName = "    prefix: \"x-\"\n"
+	)
+	signed := func(tag string) []string {
+		return []string{"commit chore(release): " + tag, "signed " + tag + " ROOT", "push " + tag}
+	}
+	tests := []struct {
+		name   string
+		rootOn bool // push and sign of the root
+		a, b   string
+		want   []string
+	}{
+		{name: "first module off", rootOn: true, a: moduleSection(off), want: signed("v1.0.0")},
+		{name: "second module off", rootOn: true, b: moduleSection(off), want: signed("v1.0.0")},
+		{name: "first module on", a: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}},
+		{name: "second module on", b: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}},
+		{name: "name of the modules", rootOn: true, a: moduleSection(ownName + off), b: moduleSection(ownName), want: signed("x-1.0.0")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeModuleConfigs(t, map[string]string{"a": tt.a, "b": tt.b})
+			var log []string
+			root := &tagmanager.Config{
+				Enabled: true, AutoCreate: true, Annotate: true, Prefix: "v",
+				Push: tt.rootOn, Sign: tt.rootOn, SigningKey: "ROOT",
+			}
+			registry := recordingRegistry(t, root, &log)
+			cfg := rootTagConfig(&config.TagManagerConfig{
+				Enabled: true, AutoCreate: new(true), Push: &tt.rootOn, Sign: &tt.rootOn, SigningKey: "ROOT",
+			})
+			var releases []release
+			for _, module := range []string{"a", "b"} {
+				releases = append(releases, release{
+					version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version"), cfg: cfg,
+				})
+			}
+
+			if err := commitAndTagReleases(registry, releases, releaseReport{silent: true}); err != nil {
+				t.Fatalf("got error %v, want nil", err)
+			}
+			if !slices.Equal(log, tt.want) {
+				t.Errorf("got %q, want %q", log, tt.want)
+			}
+			if got := registry.GetTagManager().GetConfig(); got != root {
+				t.Errorf("config after the run: got %+v, want the root config", got)
+			}
+		})
+	}
+}
