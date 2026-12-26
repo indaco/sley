@@ -18,7 +18,8 @@ plugins:
     # Default is false - use `sley tag create` for manual workflow
     # The release commit takes all modified and untracked files that git does not
     # ignore, not only the files of the bump. With push: true, the push of the
-    # tag publishes that commit.
+    # tag publishes that commit, and all earlier local commits that are not on
+    # the remote.
     auto-create: false
     push: false
 
@@ -36,9 +37,12 @@ plugins:
     # A .sley.yaml of a module can set each option. A missing option comes from
     # the root, and an empty value means "not set".
     # "enabled" in a module has no effect.
-    # A commit for one module uses the template of that module. A commit for two
-    # or more modules uses the template of the root. A tag that two or more
-    # modules share also uses the root settings.
+    # In "sley bump", a commit for one module uses the template of that module,
+    # and a commit for two or more modules uses the template of the root. A tag
+    # that two or more modules share uses the root settings and keeps the prefix
+    # of its modules. These rules count the modules that get a tag in the run,
+    # not all modules in the commit. A shared tag also counts a module that
+    # fails or is refused.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)

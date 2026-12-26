@@ -2,6 +2,7 @@ package bump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,12 @@ import (
 // recordingRegistry has a tag manager that writes each git write to the log.
 func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, staged ...*[]string) *plugins.PluginRegistry {
 	t.Helper()
+	return refusingRegistry(t, cfg, log, "", staged...)
+}
+
+// refusingRegistry is a recordingRegistry whose git add refuses the file refused.
+func refusingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, refused string, staged ...*[]string) *plugins.PluginRegistry {
+	t.Helper()
 	add := func(format string, args ...any) { *log = append(*log, fmt.Sprintf(format, args...)) }
 	plugin := newTestTagManagerPlugin(cfg, &tagmanager.MockGitTagOperations{
 		CreateAnnotatedTagFn:   func(_ context.Context, n, _ string) error { add("annotated %s", n); return nil },
@@ -27,6 +34,9 @@ func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, stag
 		GetModifiedFilesFn: func(context.Context) ([]string, error) { return []string{"f"}, nil },
 		CommitFn:           func(_ context.Context, msg string) error { add("commit %s", msg); return nil },
 		StageFilesFn: func(_ context.Context, files ...string) error {
+			if slices.Contains(files, refused) {
+				return errors.New("refused")
+			}
 			for _, list := range staged {
 				*list = append(*list, files...)
 			}
@@ -221,12 +231,20 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 		rootOn bool // push and sign of the root
 		a, b   string
 		want   []string
+		// how module b gets no tag: its own error, or a refusal of its file
+		failed  bool
+		refused bool
+		wantErr bool
 	}{
 		{name: "first module off", rootOn: true, a: moduleSection(off), want: signed("v1.0.0")},
 		{name: "second module off", rootOn: true, b: moduleSection(off), want: signed("v1.0.0")},
 		{name: "first module on", a: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}},
 		{name: "second module on", b: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}},
 		{name: "name of the modules", rootOn: true, a: moduleSection(ownName + off), b: moduleSection(ownName), want: signed("x-1.0.0")},
+		{name: "failed module on root", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), failed: true},
+		{name: "failed module off root", a: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}, failed: true},
+		{name: "refused module on root", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), refused: true, wantErr: true},
+		{name: "refused module off root", a: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}, refused: true, wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -238,6 +256,9 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 				Push: tt.rootOn, Sign: tt.rootOn, SigningKey: "ROOT",
 			}
 			registry := recordingRegistry(t, root, &log)
+			if tt.refused {
+				registry = refusingRegistry(t, root, &log, filepath.Join("b", ".version"))
+			}
 			cfg := rootTagConfig(&config.TagManagerConfig{
 				Enabled: true, AutoCreate: new(true), Push: &tt.rootOn, Sign: &tt.rootOn, SigningKey: "ROOT",
 			})
@@ -248,8 +269,16 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 				})
 			}
 
-			if err := commitAndTagReleases(registry, releases, releaseReport{silent: true}); err != nil {
-				t.Fatalf("got error %v, want nil", err)
+			report := releaseReport{silent: true}
+			switch {
+			case tt.failed:
+				releases, report.checkOnly = releases[:1], releases[1:]
+			case tt.refused:
+				releases[1].file = releases[1].path
+			}
+
+			if err := commitAndTagReleases(registry, releases, report); (err != nil) != tt.wantErr {
+				t.Fatalf("got error %v, want error %v", err, tt.wantErr)
 			}
 			if !slices.Equal(log, tt.want) {
 				t.Errorf("got %q, want %q", log, tt.want)

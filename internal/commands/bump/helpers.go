@@ -268,6 +268,7 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	for i := range sel.refused {
 		_ = check(&sel.refused[i].release, sel.refused[i].tag) // the release has its error
 	}
+	uses := countTagNames(data, sel.refused)
 	var ready []release
 	var readyData []tagmanager.TemplateData
 	for i := range tagged {
@@ -281,7 +282,7 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	}
 	printCommitResult(committed, readyData, failed, report.silent)
 
-	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, blocked, report.silent))...)
+	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, uses, blocked, report.silent))...)
 }
 
 // commitReleases makes the release commit. A commit of one release uses the
@@ -297,15 +298,24 @@ func commitReleases(tm tagmanager.TagManager, tagged []release, data []tagmanage
 	return tm.CommitChanges(data, exclude)
 }
 
-// createReleaseTags creates one tag for each distinct tag name that is not
-// blocked. data has one entry for each release. A tag of two or more releases
-// uses the settings of the root, so the order of the modules has no effect.
-func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, blocked map[string]error, silent bool) error {
-	var errs []error
+// countTagNames counts the releases of each tag name. A module with an error
+// still shares its tag name.
+func countTagNames(data []tagmanager.TemplateData, refused []refusedRelease) map[string]int {
 	uses := map[string]int{}
 	for i := range data {
 		uses[data[i].Tag]++
 	}
+	for i := range refused {
+		uses[refused[i].tag]++
+	}
+	return uses
+}
+
+// createReleaseTags creates one tag for each distinct tag name that is not
+// blocked. data has one entry for each release, and uses comes from
+// countTagNames. A tag of two or more releases uses the settings of the root, so the order of the modules has no effect.
+func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, uses map[string]int, blocked map[string]error, silent bool) error {
+	var errs []error
 	seen := map[string]bool{}
 	for i := range releases {
 		tagName := data[i].Tag
