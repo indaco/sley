@@ -1441,15 +1441,16 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 		remote    bool
 		failing   string
 		wantCalls []string
-		wantErr   bool
+		wantErr   string
+		noHint    bool
 	}{
 		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
-		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: true},
-		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: true},
-		{name: "no local tag with remote", remote: true, wantErr: true},
-		{name: "no local tag", wantErr: true},
+		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: "failed to delete remote tag, local tag v1.0.0 kept", noHint: true},
+		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run "sley tag delete v1.0.0"`},
+		{name: "no local tag with remote", remote: true, wantErr: "does not exist locally", noHint: true},
+		{name: "no local tag", wantErr: "does not exist locally", noHint: true},
 		{name: "local only", local: true, wantCalls: []string{"local"}},
-		{name: "local only failure", local: true, failing: "local", wantCalls: []string{"local"}, wantErr: true},
+		{name: "local only failure", local: true, failing: "local", wantCalls: []string{"local"}, wantErr: "failed to delete local tag", noHint: true},
 	}
 
 	for _, tt := range tests {
@@ -1485,8 +1486,15 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 				t.Fatalf("app.Run() unexpected error: %v", err)
 			}
 
-			if (runErr != nil) != tt.wantErr {
-				t.Errorf("runDeleteCmd() got error %v, want error %t", runErr, tt.wantErr)
+			var got string
+			if runErr != nil {
+				got = runErr.Error()
+			}
+			if (got == "") != (tt.wantErr == "") || !strings.Contains(got, tt.wantErr) {
+				t.Errorf("runDeleteCmd() got error %q, want %q", got, tt.wantErr)
+			}
+			if tt.noHint && strings.Contains(got, "sley tag delete") {
+				t.Errorf("runDeleteCmd() got error %q, want no recovery command", got)
 			}
 			if !slices.Equal(calls, tt.wantCalls) {
 				t.Errorf("runDeleteCmd() got calls %v, want %v", calls, tt.wantCalls)
