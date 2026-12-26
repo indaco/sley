@@ -126,7 +126,7 @@ func (tc *TagCommand) deleteCmd(cfg *config.Config) *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "remote",
-				Usage: "Also delete the tag from remote",
+				Usage: "Also delete the tag from remote; if that fails or the remote has no such tag, the local tag stays (delete it without --remote)",
 			},
 		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -403,15 +403,19 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 		return fmt.Errorf("tag %s does not exist locally", tagName)
 	}
 
-	// The remote goes first: if it fails, the local tag stays and the command can run again.
+	// The remote goes first: a failure that leaves the tag there also leaves the local tag, for a second run.
 	if cmd.Bool("remote") {
 		if err := tc.gitOps.DeleteRemoteTag(ctx, tagName); err != nil {
-			return fmt.Errorf("failed to delete remote tag: %w", err)
+			return fmt.Errorf("failed to delete remote tag, local tag %s kept: %w", tagName, err)
 		}
 		printer.PrintFaint(fmt.Sprintf("Deleted remote tag %s", printer.Info(tagName)))
 	}
 
 	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
+		// A second run with --remote would stop at the missing remote tag
+		if cmd.Bool("remote") {
+			return fmt.Errorf("failed to delete local tag (the remote tag is deleted, run \"sley tag delete %s\"): %w", tagName, err)
+		}
 		return fmt.Errorf("failed to delete local tag: %w", err)
 	}
 	printer.PrintFaint(fmt.Sprintf("Deleted local tag %s", printer.Info(tagName)))
