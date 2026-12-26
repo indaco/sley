@@ -242,6 +242,8 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 	// that the delete matched.
 	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, "--dry-run", "--no-verify", "--porcelain",
 		"--force-with-lease="+ref+":", "origin", "--delete", ref)
+	// A remote helper with no dry run fails here, also for a missing tag, with the
+	// message of git. Nothing is deleted.
 	// The code reads a message of git, which must not be translated
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	var stdout, stderr bytes.Buffer
