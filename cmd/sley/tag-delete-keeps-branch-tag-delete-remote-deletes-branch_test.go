@@ -35,9 +35,6 @@ func TestRegression_TagDeleteRemoteKeepsBranch(t *testing.T) {
 		{name: "pushed tag and a branch that starts with refs/tags/", tag: "v1.0.0", branch: "refs/tags/v1.0.0", pushed: true, refusal: "matches more than one"},
 	}
 
-	// A row expects a message of git, which a translated git does not print.
-	t.Setenv("LC_ALL", "C")
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			remote := t.TempDir()
@@ -95,7 +92,6 @@ func TestRegression_TagDeleteRemoteKeepsBranch_PushURL(t *testing.T) {
 		branch  = "refs/heads/refs/tags/v1.0.0"
 		missing = "remote ref does not exist"
 	)
-	t.Setenv("LC_ALL", "C")
 
 	// Each list has the refs that the repository has in addition to main.
 	tests := []struct {
