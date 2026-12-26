@@ -403,17 +403,18 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 		return fmt.Errorf("tag %s does not exist locally", tagName)
 	}
 
-	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
-		return fmt.Errorf("failed to delete local tag: %w", err)
-	}
-	printer.PrintFaint(fmt.Sprintf("Deleted local tag %s", printer.Info(tagName)))
-
+	// The remote goes first: if it fails, the local tag stays and the command can run again.
 	if cmd.Bool("remote") {
 		if err := tc.gitOps.DeleteRemoteTag(ctx, tagName); err != nil {
 			return fmt.Errorf("failed to delete remote tag: %w", err)
 		}
 		printer.PrintFaint(fmt.Sprintf("Deleted remote tag %s", printer.Info(tagName)))
 	}
+
+	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
+		return fmt.Errorf("failed to delete local tag: %w", err)
+	}
+	printer.PrintFaint(fmt.Sprintf("Deleted local tag %s", printer.Info(tagName)))
 
 	return nil
 }
