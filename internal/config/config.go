@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -207,7 +208,9 @@ func LoadConfigFromDir(dir string) (*Config, error) {
 var MergePluginConfig = MergeConfig
 
 // MergeConfig merges a module-level config into a root config.
-// Plugin pointer fields from module override root when non-nil.
+// Plugin sections from the module override the root when non-nil.
+// TagManager is merged setting by setting: a module setting wins, a missing one
+// comes from the root, and Enabled always comes from the root.
 // CommitParser always comes from root (workspace-level setting).
 //
 // Non-plugin field semantics:
@@ -258,7 +261,7 @@ func MergeConfig(root, module *Config) *Config {
 	}
 
 	// For each pointer field: module non-nil wins, otherwise root.
-	mp.TagManager = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *TagManagerConfig { return p.TagManager })
+	mp.TagManager = mergeTagManager(rootPlugins, modulePlugins)
 	mp.VersionValidator = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *VersionValidatorConfig { return p.VersionValidator })
 	mp.DependencyCheck = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *DependencyCheckConfig { return p.DependencyCheck })
 	mp.ChangelogParser = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *ChangelogParserConfig { return p.ChangelogParser })
@@ -282,6 +285,27 @@ func pickNonNil[T any](root, module *PluginConfig, get func(*PluginConfig) *T) *
 		return get(root)
 	}
 	return nil
+}
+
+// mergeTagManager merges the two tag-manager sections setting by setting.
+// An empty or nil module value means "not set".
+func mergeTagManager(rootPlugins, modulePlugins *PluginConfig) *TagManagerConfig {
+	if rootPlugins == nil || rootPlugins.TagManager == nil || modulePlugins == nil || modulePlugins.TagManager == nil {
+		return pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *TagManagerConfig { return p.TagManager })
+	}
+	root, module := rootPlugins.TagManager, modulePlugins.TagManager
+	return &TagManagerConfig{
+		Enabled:               root.Enabled,
+		AutoCreate:            cmp.Or(module.AutoCreate, root.AutoCreate),
+		Prefix:                cmp.Or(module.Prefix, root.Prefix),
+		Annotate:              cmp.Or(module.Annotate, root.Annotate),
+		Push:                  cmp.Or(module.Push, root.Push),
+		TagPrereleases:        cmp.Or(module.TagPrereleases, root.TagPrereleases),
+		Sign:                  cmp.Or(module.Sign, root.Sign),
+		SigningKey:            cmp.Or(module.SigningKey, root.SigningKey),
+		MessageTemplate:       cmp.Or(module.MessageTemplate, root.MessageTemplate),
+		CommitMessageTemplate: cmp.Or(module.CommitMessageTemplate, root.CommitMessageTemplate),
+	}
 }
 
 // NormalizeVersionPath ensures the path is a file, not just a directory.

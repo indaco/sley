@@ -224,7 +224,7 @@ func TestBuildTagManagerConfig(t *testing.T) {
 					TagManager: &config.TagManagerConfig{
 						Enabled:    true,
 						Prefix:     "ver-",
-						Sign:       true,
+						Sign:       new(true),
 						SigningKey: "ABC123",
 						Annotate:   &annotateTrue,
 						AutoCreate: &autoCreateTrue,

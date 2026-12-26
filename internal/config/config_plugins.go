@@ -27,7 +27,7 @@ type TagManagerConfig struct {
 	Annotate *bool `yaml:"annotate,omitempty"`
 
 	// Push automatically pushes tags to remote after creation.
-	Push bool `yaml:"push,omitempty"`
+	Push *bool `yaml:"push,omitempty"`
 
 	// TagPrereleases controls whether tags are created for pre-release versions.
 	// When false, tags are only created for stable releases (major/minor/patch).
@@ -37,7 +37,7 @@ type TagManagerConfig struct {
 	// Sign creates GPG-signed tags using git tag -s.
 	// Requires git to be configured with a GPG signing key.
 	// Default: false.
-	Sign bool `yaml:"sign,omitempty"`
+	Sign *bool `yaml:"sign,omitempty"`
 
 	// SigningKey specifies the GPG key ID to use for signing.
 	// If empty, git uses the default signing key from user.signingkey config.
@@ -71,6 +71,11 @@ func (c *TagManagerConfig) GetAnnotate() bool {
 	return *c.Annotate
 }
 
+// GetPush returns the push setting with default false.
+func (c *TagManagerConfig) GetPush() bool {
+	return c.Push != nil && *c.Push
+}
+
 // GetPrefix returns the prefix with default "v".
 func (c *TagManagerConfig) GetPrefix() string {
 	if c.Prefix == "" {
@@ -89,7 +94,7 @@ func (c *TagManagerConfig) GetTagPrereleases() bool {
 
 // GetSign returns the sign setting.
 func (c *TagManagerConfig) GetSign() bool {
-	return c.Sign
+	return c.Sign != nil && *c.Sign
 }
 
 // GetSigningKey returns the signing key.

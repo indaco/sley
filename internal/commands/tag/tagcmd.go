@@ -498,24 +498,10 @@ func getTagPrefix(cfg *config.Config) string {
 
 // buildTagManagerConfig creates a tagmanager.Config from the sley config.
 func buildTagManagerConfig(cfg *config.Config) *tagmanager.Config {
-	tmConfig := tagmanager.DefaultConfig()
-
-	if cfg == nil || cfg.Plugins == nil || cfg.Plugins.TagManager == nil {
-		return tmConfig
+	if cfg == nil || cfg.Plugins == nil {
+		return tagmanager.DefaultConfig()
 	}
-
-	tmCfg := cfg.Plugins.TagManager
-	tmConfig.Enabled = tmCfg.Enabled
-	tmConfig.AutoCreate = tmCfg.GetAutoCreate()
-	tmConfig.Prefix = tmCfg.GetPrefix()
-	tmConfig.Annotate = tmCfg.GetAnnotate()
-	tmConfig.Push = tmCfg.Push
-	tmConfig.TagPrereleases = tmCfg.GetTagPrereleases()
-	tmConfig.Sign = tmCfg.GetSign()
-	tmConfig.SigningKey = tmCfg.GetSigningKey()
-	tmConfig.MessageTemplate = tmCfg.GetMessageTemplate()
-
-	return tmConfig
+	return tagmanager.FromConfigStruct(cfg.Plugins.TagManager)
 }
 
 // sortTagsBySemver sorts tags by semantic version in descending order (newest first).

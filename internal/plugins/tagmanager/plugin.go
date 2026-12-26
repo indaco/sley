@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/indaco/sley/internal/config"
 	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/semver"
 )
@@ -125,6 +126,25 @@ func DefaultConfig() *Config {
 		SigningKey:            "",
 		MessageTemplate:       "Release {version}",
 		CommitMessageTemplate: defaultCommitTemplate,
+	}
+}
+
+// FromConfigStruct converts the config package struct to the plugin config.
+func FromConfigStruct(cfg *config.TagManagerConfig) *Config {
+	if cfg == nil {
+		return DefaultConfig()
+	}
+	return &Config{
+		Enabled:               cfg.Enabled,
+		AutoCreate:            cfg.GetAutoCreate(),
+		Prefix:                cfg.GetPrefix(),
+		Annotate:              cfg.GetAnnotate(),
+		Push:                  cfg.GetPush(),
+		TagPrereleases:        cfg.GetTagPrereleases(),
+		Sign:                  cfg.GetSign(),
+		SigningKey:            cfg.GetSigningKey(),
+		MessageTemplate:       cfg.GetMessageTemplate(),
+		CommitMessageTemplate: cfg.GetCommitMessageTemplate(),
 	}
 }
 
@@ -430,14 +450,9 @@ func (p *TagManagerPlugin) GetConfig() *Config {
 	return p.config
 }
 
-// SetPrefix temporarily overrides the tag prefix for per-module configuration.
-func (p *TagManagerPlugin) SetPrefix(prefix string) {
-	p.config.Prefix = prefix
-}
-
-// SetTagPrereleases temporarily overrides pre-release tagging for a module.
-func (p *TagManagerPlugin) SetTagPrereleases(enabled bool) {
-	p.config.TagPrereleases = enabled
+// SetConfig replaces the configuration, for the settings of one module.
+func (p *TagManagerPlugin) SetConfig(cfg *Config) {
+	p.config = cfg
 }
 
 // SetModulePath sets the value of {module_path} in message templates.
