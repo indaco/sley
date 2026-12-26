@@ -409,8 +409,8 @@ func TestRegression_BumpReadsTagSettingsAfterPreBumpExtensions(t *testing.T) {
 				t.Errorf("got  %s\nwant %s, output: %s", got, run.tags, out)
 			}
 			// --path takes the extensions of the root only
-			if _, err := os.Stat(marker); run.inModule && err != nil {
-				t.Errorf("the new extension of cobra did not run: %v, output: %s", err, out)
+			if _, err := os.Stat(marker); (err == nil) != run.inModule {
+				t.Errorf("new extension of cobra: got stat error %v, want a run: %t, output: %s", err, run.inModule, out)
 			}
 		})
 	}

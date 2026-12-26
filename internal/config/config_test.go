@@ -387,7 +387,7 @@ func TestLoadConfigFromDir_NoSettings(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty": "", "comment only": "# nothing\n", "blank lines": "\n\n",
 		"document markers": "--- # start\n\n...\n", "start marker": "---\n",
-		"CR line breaks": "# c\r\r---\r", "CRLF line breaks": "# c\r\n\r\n---\r\n",
+		"CR line breaks": "---\r---\r", "CRLF line breaks": "# c\r\n\r\n---\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
