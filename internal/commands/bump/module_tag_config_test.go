@@ -373,26 +373,27 @@ func TestCommitAndTagReleases_ConfigChangedAfterRead(t *testing.T) {
 		"invalid": func(path string) error { return os.WriteFile(path, []byte("plugins: [\n"), 0o600) },
 		"empty":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
 		"deleted": os.Remove,
-		"different": func(path string) error {
-			return os.WriteFile(path, []byte(moduleSection("    prefix: \"y-\"\n")), 0o600)
-		},
 	}
 	runs := []struct {
 		name    string
 		modules []string
 		failed  string // a module that had an error and has no release
 		b       string
+		other   string // b after the "different" change
 		want    []string
 	}{
-		{name: "all modules", modules: []string{"a", "b"}, b: own + on,
+		{name: "all modules", modules: []string{"a", "b"}, b: own + on, other: "    prefix: \"y-\"\n",
 			want: []string{"commit chore(release): 2 tags\n\nv1.0.0\nx-1.0.0", "annotated v1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
-		{name: "one module", modules: []string{"b"}, b: own + on,
+		{name: "one module", modules: []string{"b"}, b: own + on, other: "    prefix: \"y-\"\n",
 			want: []string{commit + "x-1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
-		{name: "failed module of a shared tag", modules: []string{"a"}, failed: "b", b: on,
+		{name: "failed module of a shared tag", modules: []string{"a"}, failed: "b", b: on, other: "    push: false\n    sign: false\n",
 			want: []string{commit + "v1.0.0", "signed v1.0.0 B", "push v1.0.0"}},
 	}
 
 	for _, run := range runs {
+		changes["different"] = func(path string) error {
+			return os.WriteFile(path, []byte(moduleSection(run.other)), 0o600)
+		}
 		for change, apply := range changes {
 			t.Run(run.name+", config "+change, func(t *testing.T) {
 				a := ""

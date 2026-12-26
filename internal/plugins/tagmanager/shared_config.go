@@ -8,8 +8,9 @@ import "slices"
 // the others take the value of root. The prefix stays the one of own, so the tag
 // gets the name that the run checked. The order of sharing has no effect.
 //
-// If they agree to push but not to sign, root decides the push: a module that
-// wants a signed tag must not have an unsigned one pushed for it.
+// If they agree to push but not to sign, root decides the push: their agreement
+// is not sufficient to push a tag whose signature they do not agree on. A root
+// with push on and sign off still pushes it unsigned.
 func SharedConfig(root, own *Config, sharing []*Config) *Config {
 	cfg := *own
 	cfg.Push = agreed(root, sharing, func(c *Config) bool { return c.Push })

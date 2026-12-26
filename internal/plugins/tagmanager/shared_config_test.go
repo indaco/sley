@@ -20,6 +20,8 @@ func TestSharedConfig(t *testing.T) {
 	quiet := Config{Prefix: "x-", Sign: true, SigningKey: "MOD", MessageTemplate: "mod"}
 	noPush := *root
 	noPush.Push = false
+	unsigned := *root
+	unsigned.Sign = false
 	prefix := module
 	prefix.Prefix = "y-"
 
@@ -34,6 +36,8 @@ func TestSharedConfig(t *testing.T) {
 			want: Config{Prefix: "x-", Sign: true, SigningKey: "MOD", MessageTemplate: "mod"}},
 		{name: "push agrees, sign differs, root on", sharing: []*Config{&signs, &pushes},
 			want: Config{Prefix: "x-", Push: true, Sign: true, SigningKey: "MOD", MessageTemplate: "mod"}},
+		{name: "push agrees, sign differs, root pushes unsigned", root: &unsigned, sharing: []*Config{&signs, &pushes},
+			want: Config{Prefix: "x-", Push: true, SigningKey: "MOD", MessageTemplate: "mod"}},
 		{name: "push off agrees, sign differs", sharing: []*Config{&quiet, &module},
 			want: Config{Prefix: "x-", Sign: true, SigningKey: "MOD", MessageTemplate: "mod"}},
 		{name: "prefix of own, not of the first", own: &prefix, sharing: []*Config{&module, &prefix}, want: prefix},

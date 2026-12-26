@@ -309,7 +309,7 @@ func TestRegression_BumpKeepsModuleTagSettingsThatItRead(t *testing.T) {
 				}
 				got := releaseState(t, dir, remote)
 				if !strings.HasPrefix(got, run.tags+" ") {
-					t.Fatalf("got  %s\nwant %s, output: %s", got, run.tags, out)
+					t.Errorf("got  %s\nwant %s, output: %s", got, run.tags, out)
 				}
 				if tag := gitOutput(t, dir, "cat-file", "tag", "cobra/v1.0.1"); !strings.Contains(tag, "SIGNATURE") {
 					t.Errorf("got an unsigned tag: %s", tag)
