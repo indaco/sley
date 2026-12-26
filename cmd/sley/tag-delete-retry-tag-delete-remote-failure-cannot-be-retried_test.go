@@ -48,11 +48,13 @@ func TestRegression_TagDeleteRemoteRetry(t *testing.T) {
 			dir := initTagDeleteRepo(t)
 			remote := newBareRemote(t, dir, t.TempDir(), "refs/tags/v1.0.0")
 			gitOutput(t, dir, "remote", "add", "origin", remote)
+			// A global core.hooksPath would skip the hook of the remote
+			gitOutput(t, remote, "config", "core.hooksPath", "hooks")
 			repair := tt.breakRemote(t, dir, remote)
 
 			out, err := runSley(t, dir, "tag", "delete", "v1.0.0", "--remote")
-			if err == nil || !strings.Contains(out, "failed to delete remote tag") {
-				t.Fatalf("got error %v, output %q, want %q", err, out, "failed to delete remote tag")
+			if err == nil || !strings.Contains(out, "failed to delete remote tag, local tag v1.0.0 kept") {
+				t.Fatalf("got error %v, output %q, want %q", err, out, "failed to delete remote tag, local tag v1.0.0 kept")
 			}
 			assertTag(t, remote, "remote", true)
 			assertTag(t, dir, "local", true)
@@ -66,6 +68,33 @@ func TestRegression_TagDeleteRemoteRetry(t *testing.T) {
 			assertTag(t, dir, "local", false)
 		})
 	}
+}
+
+func TestRegression_TagDeleteRemoteRetry_LocalLocked(t *testing.T) {
+	dir := initTagDeleteRepo(t)
+	remote := newBareRemote(t, dir, t.TempDir(), "refs/tags/v1.0.0")
+	gitOutput(t, dir, "remote", "add", "origin", remote)
+	lock := filepath.Join(dir, ".git", "refs", "tags", "v1.0.0.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatalf("failed to lock the tag: %v", err)
+	}
+
+	out, err := runSley(t, dir, "tag", "delete", "v1.0.0", "--remote")
+	want := `remote tag is deleted, run "sley tag delete v1.0.0"`
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("got error %v, output %q, want %q", err, out, want)
+	}
+	assertTag(t, remote, "remote", false)
+	assertTag(t, dir, "local", true)
+
+	if err := os.Remove(lock); err != nil {
+		t.Fatalf("failed to remove the lock: %v", err)
+	}
+	out, err = runSley(t, dir, "tag", "delete", "v1.0.0")
+	if err != nil {
+		t.Fatalf("delete without --remote: got error %v, output %q, want no error", err, out)
+	}
+	assertTag(t, dir, "local", false)
 }
 
 func TestRegression_TagDeleteRemoteRetry_NotPushed(t *testing.T) {
