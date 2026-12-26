@@ -3,6 +3,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,9 +49,7 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			files := map[string]string{".sley.yaml": tt.config}
-			for name, content := range tt.files {
-				files[name] = content
-			}
+			maps.Copy(files, tt.files)
 			dir := t.TempDir()
 			initTagPrefixRepo(t, dir, files)
 			remote := newBareRemote(t, dir, t.TempDir())
