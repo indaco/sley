@@ -230,9 +230,50 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 	return nil
 }
 
-// checkRemoteRef returns an error if origin does not have exactly this ref.
+// checkRemoteRef returns an error if the delete of this ref must not run. It
+// reads the push URLs, because "git push origin" writes to each of them.
 func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
-	cmd := g.execCommandContext(ctx, "git", "ls-remote", "origin", ref)
+	missing := fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
+
+	urls, err := g.gitOutput(ctx, "git remote get-url failed", "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return err
+	}
+
+	found := false
+	for url := range strings.Lines(urls) {
+		out, err := g.gitOutput(ctx, "git ls-remote failed", "ls-remote", "--", strings.TrimSpace(url), ref)
+		if err != nil {
+			return err
+		}
+		switch {
+		case listsRef(out, ref):
+			found = true
+		case out != "":
+			// The pattern matched a longer ref, which the delete would remove
+			return missing
+		}
+	}
+	if !found {
+		return missing
+	}
+	return nil
+}
+
+// listsRef reports whether the output of git ls-remote has exactly this ref.
+func listsRef(output, ref string) bool {
+	for line := range strings.Lines(output) {
+		if _, got, _ := strings.Cut(strings.TrimSpace(line), "\t"); got == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// gitOutput runs git and returns its stdout. failure names the error when git
+// writes nothing to stderr.
+func (g *OSGitTagOperations) gitOutput(ctx context.Context, failure string, args ...string) (string, error) {
+	cmd := g.execCommandContext(ctx, "git", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -240,18 +281,11 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 	if err := cmd.Run(); err != nil {
 		stderrMsg := strings.TrimSpace(stderr.String())
 		if stderrMsg != "" {
-			return fmt.Errorf("%s: %w", stderrMsg, err)
+			return "", fmt.Errorf("%s: %w", stderrMsg, err)
 		}
-		return fmt.Errorf("git ls-remote failed: %w", err)
+		return "", fmt.Errorf("%s: %w", failure, err)
 	}
-
-	// The pattern also matches a longer ref with the same end
-	for line := range strings.Lines(stdout.String()) {
-		if _, got, _ := strings.Cut(strings.TrimSpace(line), "\t"); got == ref {
-			return nil
-		}
-	}
-	return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
+	return stdout.String(), nil
 }
 
 // OSGitCommitOperations implements core.GitCommitOperations using actual git commands.

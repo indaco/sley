@@ -464,37 +464,47 @@ func TestOSGitTagOperations_DeleteTag(t *testing.T) {
 
 func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 	const (
-		list  = "git ls-remote origin refs/tags/v1.0.0"
+		urls  = "git remote get-url --push --all origin"
+		list  = "git ls-remote -- /a refs/tags/v1.0.0"
+		listB = "git ls-remote -- /b refs/tags/v1.0.0"
 		push  = "git push origin --delete refs/tags/v1.0.0"
+		one   = "echo /a"
+		two   = "printf '/a\\n/b\\n'"
 		found = "printf '1111111\\trefs/tags/v1.0.0\\n'"
+		long  = "printf '1111111\\trefs/heads/refs/tags/v1.0.0\\n'"
 		gone  = `unable to delete "refs/tags/v1.0.0": remote ref does not exist`
 	)
 
 	tests := []struct {
 		name    string
+		urls    string
 		list    string
+		listB   string
 		push    string
 		want    []string
 		wantErr string
 	}{
-		{name: "success", list: found, push: "true", want: []string{list, push}},
-		{name: "push error with stderr", list: found, push: "echo 'remote rejected' >&2; exit 1", want: []string{list, push}, wantErr: "remote rejected: exit status 1"},
-		{name: "push error without stderr", list: found, push: "exit 1", want: []string{list, push}, wantErr: "git push --delete tag failed: exit status 1"},
-		{name: "tag not on the remote", list: "true", want: []string{list}, wantErr: gone},
-		{name: "only a longer ref in the list", list: "printf '1111111\\trefs/heads/refs/tags/v1.0.0\\n'", want: []string{list}, wantErr: gone},
-		{name: "list error with stderr", list: "echo 'no remote' >&2; exit 1", want: []string{list}, wantErr: "no remote: exit status 1"},
-		{name: "list error without stderr", list: "exit 1", want: []string{list}, wantErr: "git ls-remote failed: exit status 1"},
+		{name: "success", urls: one, list: found, push: "true", want: []string{urls, list, push}},
+		{name: "push error with stderr", urls: one, list: found, push: "echo 'remote rejected' >&2; exit 1", want: []string{urls, list, push}, wantErr: "remote rejected: exit status 1"},
+		{name: "push error without stderr", urls: one, list: found, push: "exit 1", want: []string{urls, list, push}, wantErr: "git push --delete tag failed: exit status 1"},
+		{name: "tag not on the remote", urls: one, list: "true", want: []string{urls, list}, wantErr: gone},
+		{name: "only a longer ref in the list", urls: one, list: long, want: []string{urls, list}, wantErr: gone},
+		{name: "list error with stderr", urls: one, list: "echo 'no remote' >&2; exit 1", want: []string{urls, list}, wantErr: "no remote: exit status 1"},
+		{name: "list error without stderr", urls: one, list: "exit 1", want: []string{urls, list}, wantErr: "git ls-remote failed: exit status 1"},
+		{name: "url error with stderr", urls: "echo 'no origin' >&2; exit 2", want: []string{urls}, wantErr: "no origin: exit status 2"},
+		{name: "url error without stderr", urls: "exit 1", want: []string{urls}, wantErr: "git remote get-url failed: exit status 1"},
+		{name: "no url", urls: "true", want: []string{urls}, wantErr: gone},
+		{name: "tag only on the second url", urls: two, list: "true", listB: found, push: "true", want: []string{urls, list, listB, push}},
+		{name: "longer ref on a url without the tag", urls: two, list: found, listB: long, want: []string{urls, list, listB}, wantErr: gone},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
 			ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-				got = append(got, name+" "+strings.Join(args, " "))
-				script := tt.push
-				if args[0] == "ls-remote" {
-					script = tt.list
-				}
+				command := name + " " + strings.Join(args, " ")
+				got = append(got, command)
+				script := map[string]string{urls: tt.urls, list: tt.list, listB: tt.listB, push: tt.push}[command]
 				return exec.Command("sh", "-c", script)
 			})
 
