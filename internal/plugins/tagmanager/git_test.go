@@ -488,6 +488,7 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 		{name: "no status line", check: "true", wantErr: gone},
 		{name: "only a longer ref", check: longer, wantErr: gone},
 		{name: "longer ref on one of two repositories", check: none + "; " + longer, wantErr: gone},
+		{name: "longer ref that a remote reports as unknown", check: `printf -- '-\t:refs/heads/refs/tags/v1.0.0\t[deleted]\n'; ` + tag, wantErr: gone},
 		{name: "tag and longer ref on two repositories", check: tag[:len(tag)-len("; exit 1")] + "; " + longer, wantErr: gone},
 		{name: "tag and a second match on one repository", check: "echo 'dst refspec matches more than one' >&2; " + tag, wantErr: "dst refspec matches more than one: exit status 1"},
 		{name: "rejected with exit 1 and no status line", check: "echo 'access denied' >&2; exit 1", wantErr: "access denied: exit status 1"},

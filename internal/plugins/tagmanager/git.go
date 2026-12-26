@@ -234,7 +234,8 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 // does a dry run of the delete, which reaches the same repositories with the
 // same settings and matches the same refs.
 func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
-	// The empty lease rejects each ref that exists, and the status line names it
+	// The empty lease rejects each ref that exists. Each status line names the ref
+	// that the delete matched.
 	cmd := g.execCommandContext(ctx, "git", "push", "--dry-run", "--no-verify", "--porcelain",
 		"--force-with-lease="+ref+":", "origin", "--delete", ref)
 	// The code reads a message of git, which must not be translated
@@ -264,18 +265,21 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 }
 
 // rejectedRefs reads the porcelain output of git push. found reports that the
-// lease rejected ref, and other that it rejected a longer ref with the same end.
+// lease rejected ref, and other that the delete also matched a different ref.
 func rejectedRefs(output, ref string) (found, other bool) {
 	for line := range strings.Lines(output) {
-		// "!", "(delete):<ref>" and the summary, with tabs between them
+		// The flag, "<from>:<to>" and the summary, with tabs between them. "-" is
+		// a ref that the lease let through: a missing tag, or a ref that a remote
+		// helper reports as unknown.
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 || fields[0] != "!" {
+		if len(fields) < 3 || fields[0] != "!" && fields[0] != "-" {
 			continue
 		}
-		if _, to, _ := strings.Cut(fields[1], ":"); to == ref {
-			found = true
-		} else {
+		switch _, to, _ := strings.Cut(fields[1], ":"); {
+		case to != ref:
 			other = true
+		case fields[0] == "!":
+			found = true
 		}
 	}
 	return found, other
