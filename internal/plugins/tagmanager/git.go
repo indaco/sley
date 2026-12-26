@@ -208,8 +208,23 @@ func (g *OSGitTagOperations) DeleteTag(ctx context.Context, name string) error {
 	return nil
 }
 
+// These flags are for both the delete and its dry run, so that they agree.
+const (
+	noSubmodules = "--recurse-submodules=no"
+	// With push.followTags, the delete also pushes other local tags
+	noFollowTags = "--no-follow-tags"
+)
+
 func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) error {
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", "--delete", name)
+	// git can read a short name as a branch of the remote, and delete it
+	ref := "refs/tags/" + name
+	// git push exits 0 for a full ref that the remote does not have
+	if err := g.checkRemoteRef(ctx, ref); err != nil {
+		return err
+	}
+
+	// With push.recurseSubmodules=only, git pushes no tag and exits 0
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, noFollowTags, "origin", "--delete", ref)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
@@ -221,6 +236,66 @@ func (g *OSGitTagOperations) DeleteRemoteTag(ctx context.Context, name string) e
 		return fmt.Errorf("git push --delete tag failed: %w", err)
 	}
 	return nil
+}
+
+// checkRemoteRef returns an error if the delete of this ref must not run. It
+// does a dry run of the delete, which reaches the same repositories with the
+// same settings and matches the same refs.
+func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) error {
+	// The empty lease rejects each ref that exists. Each status line names the ref
+	// that the delete matched.
+	cmd := g.execCommandContext(ctx, "git", "push", noSubmodules, noFollowTags, "--dry-run", "--no-verify", "--porcelain",
+		"--force-with-lease="+ref+":", "origin", "--delete", ref)
+	// A remote helper with no dry run can fail here, for example for a missing
+	// tag, with the message of git. Nothing is deleted.
+	// The code reads a message of git, which must not be translated
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	found, other := rejectedRefs(stdout.String(), ref)
+	if err != nil {
+		stderrMsg := strings.TrimSpace(stderr.String())
+		// git exits 1 for a rejected ref. A repository with two matches has no
+		// status line.
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exitErr.ExitCode() != 1 || !found && !other || strings.Contains(stderrMsg, "matches more than one") {
+			if stderrMsg != "" {
+				return fmt.Errorf("%s: %w", stderrMsg, err)
+			}
+			return fmt.Errorf("git push --dry-run failed: %w", err)
+		}
+	}
+	// A remote helper that does not report the rejection gives the same line as
+	// for a missing tag, so both are refused.
+	if !found || other {
+		return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
+	}
+	return nil
+}
+
+// rejectedRefs reads the porcelain output of git push. found reports that the
+// lease rejected ref, and other that the delete also matched a different ref.
+func rejectedRefs(output, ref string) (found, other bool) {
+	for line := range strings.Lines(output) {
+		// A status line has a one-character flag, "<from>:<to>" and the summary,
+		// with tabs between them. A "To <url>" line can also have tabs. Each flag
+		// counts: "!" is a rejected ref, and "-" or "=" can be a ref for which a
+		// remote helper does not report the rejection.
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 || len(fields[0]) != 1 {
+			continue
+		}
+		switch _, to, _ := strings.Cut(fields[1], ":"); {
+		case to != ref:
+			other = true
+		case fields[0] == "!":
+			found = true
+		}
+	}
+	return found, other
 }
 
 // OSGitCommitOperations implements core.GitCommitOperations using actual git commands.

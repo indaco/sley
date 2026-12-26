@@ -463,45 +463,75 @@ func TestOSGitTagOperations_DeleteTag(t *testing.T) {
 }
 
 func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
+	const (
+		ref    = "refs/tags/v1.0.0"
+		check  = "git push --recurse-submodules=no --no-follow-tags --dry-run --no-verify --porcelain --force-with-lease=" + ref + ": origin --delete " + ref
+		push   = "git push --recurse-submodules=no --no-follow-tags origin --delete " + ref
+		tag    = `printf 'To /a\n!\t(delete):refs/tags/v1.0.0\t[rejected] (stale info)\nDone\n'; exit 1`
+		none   = `printf 'To /a\n-\t:refs/tags/v1.0.0\t[deleted]\nDone\n'`
+		longer = `printf 'To /a\n!\t(delete):refs/heads/refs/tags/v1.0.0\t[rejected] (stale info)\nDone\n'; exit 1`
+		gone   = `unable to delete "refs/tags/v1.0.0": remote ref does not exist`
+	)
 
-	t.Run("success", func(t *testing.T) {
+	tests := []struct {
+		name    string
+		check   string
+		push    string
+		wantErr string
+		pushed  bool
+	}{
+		{name: "success", check: tag, push: "true", pushed: true},
+		{name: "push error with stderr", check: tag, push: "echo 'remote rejected' >&2; exit 1", pushed: true, wantErr: "remote rejected: exit status 1"},
+		{name: "push error without stderr", check: tag, push: "exit 1", pushed: true, wantErr: "git push --delete tag failed: exit status 1"},
+		{name: "tag on one of two repositories", check: none + "; " + tag, push: "true", pushed: true},
+		{name: "tag not on the remote", check: none, wantErr: gone},
+		{name: "no status line", check: "true", wantErr: gone},
+		{name: "only a longer ref", check: longer, wantErr: gone},
+		{name: "longer ref on one of two repositories", check: none + "; " + longer, wantErr: gone},
+		{name: "longer ref that a remote reports as unknown", check: `printf -- '-\t:refs/heads/refs/tags/v1.0.0\t[deleted]\n'; ` + tag, wantErr: gone},
+		{name: "longer ref that a remote reports as up to date", check: `printf -- '=\t:refs/heads/refs/tags/v1.0.0\t[up to date]\n'; ` + tag, wantErr: gone},
+		{name: "push URL with tabs", check: `printf 'To /a\tb\tc\n'; ` + tag, push: "true", pushed: true},
+		{name: "tag and longer ref on two repositories", check: tag[:len(tag)-len("; exit 1")] + "; " + longer, wantErr: gone},
+		{name: "tag and a second match on one repository", check: "echo 'dst refspec matches more than one' >&2; " + tag, wantErr: "dst refspec matches more than one: exit status 1"},
+		{name: "rejected with exit 1 and no status line", check: "echo 'access denied' >&2; exit 1", wantErr: "access denied: exit status 1"},
+		{name: "failure after the status of the tag", check: "echo 'no route' >&2; " + tag[:len(tag)-1] + "128", wantErr: "no route: exit status 128"},
+		{name: "failure without stderr", check: "exit 128", wantErr: "git push --dry-run failed: exit status 128"},
+	}
 
-		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			if name != "git" || len(args) < 4 || args[0] != "push" || args[1] != "origin" || args[2] != "--delete" {
-				t.Errorf("unexpected command: %s %v", name, args)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			var cmds []*exec.Cmd
+			ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				command := name + " " + strings.Join(args, " ")
+				got = append(got, command)
+				script := map[string]string{check: tt.check, push: tt.push}[command]
+				cmds = append(cmds, exec.Command("sh", "-c", script))
+				return cmds[len(cmds)-1]
+			})
+
+			err := ops.DeleteRemoteTag(context.Background(), "v1.0.0")
+
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
 			}
-			return exec.Command("true")
+			if gotErr != tt.wantErr {
+				t.Errorf("got error %q, want %q", gotErr, tt.wantErr)
+			}
+			want := []string{check}
+			if tt.pushed {
+				want = append(want, push)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("got commands %q, want %q", got, want)
+			}
+			// The check reads a message of git
+			if !slices.Contains(cmds[0].Env, "LC_ALL=C") {
+				t.Errorf("got check environment without LC_ALL=C")
+			}
 		})
-
-		err := ops.DeleteRemoteTag(context.Background(), "v1.0.0")
-		if err != nil {
-			t.Errorf("DeleteRemoteTag() error = %v", err)
-		}
-	})
-
-	t.Run("error with stderr", func(t *testing.T) {
-
-		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			return exec.Command("sh", "-c", "echo 'remote ref not found' >&2 && exit 1")
-		})
-
-		err := ops.DeleteRemoteTag(context.Background(), "v1.0.0")
-		if err == nil {
-			t.Error("DeleteRemoteTag() expected error")
-		}
-	})
-
-	t.Run("error without stderr", func(t *testing.T) {
-
-		ops := createTestGitTagOps(func(ctx context.Context, name string, args ...string) *exec.Cmd {
-			return exec.Command("false")
-		})
-
-		err := ops.DeleteRemoteTag(context.Background(), "v1.0.0")
-		if err == nil {
-			t.Error("DeleteRemoteTag() expected error")
-		}
-	})
+	}
 }
 
 func TestNewOSGitTagOperations(t *testing.T) {
