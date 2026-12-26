@@ -680,7 +680,7 @@ func TestTagsToCheck(t *testing.T) {
 		{version: stable, path: "bad/.version", cfg: &config.Config{}},
 		{version: semver.SemVersion{Major: 1, PreRelease: "rc.1"}, path: "pre/.version"},
 		{version: stable, path: "api/.version"},
-	})
+	}, map[string][]*tagmanager.Config{})
 
 	if len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
 		t.Errorf("got %+v, want the api release with v1.0.0", got)

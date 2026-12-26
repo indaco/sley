@@ -311,11 +311,11 @@ type moduleTag struct {
 	err    error // the version did not read, so there is no tag name
 }
 
-// planModuleTags gives one tag for each module. A tag name that two or more
-// modules share uses the settings of the root, so their order has no effect.
+// planModuleTags gives one tag for each module. Modules that share a tag name
+// get the settings of tagmanager.SharedConfig.
 func planModuleTags(cfg *config.Config, modules []*workspace.Module) ([]moduleTag, error) {
 	tags := make([]moduleTag, len(modules))
-	uses := map[string]int{}
+	sharing := map[string][]*tagmanager.Config{}
 	for i, mod := range modules {
 		effectiveCfg, modulePath, err := resolveModuleConfig(cfg, mod.Path)
 		if err != nil {
@@ -333,11 +333,12 @@ func planModuleTags(cfg *config.Config, modules []*workspace.Module) ([]moduleTa
 			config: tmConfig,
 			data:   tagmanager.NewTemplateData(version, prefix, modulePath),
 		}
-		uses[tags[i].name]++
+		sharing[tags[i].name] = append(sharing[tags[i].name], tmConfig)
 	}
+	root := buildTagManagerConfig(cfg)
 	for i := range tags {
-		if uses[tags[i].name] > 1 {
-			tags[i].config = buildTagManagerConfig(cfg)
+		if tags[i].err == nil {
+			tags[i].config = tagmanager.SharedConfig(root, sharing[tags[i].name])
 		}
 	}
 	return tags, nil

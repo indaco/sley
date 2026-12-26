@@ -233,7 +233,7 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	}
 
 	sel := selectReleases(tm, releases)
-	sel.refused = append(sel.refused, tagsToCheck(tm, report.checkOnly)...)
+	sel.refused = append(sel.refused, tagsToCheck(tm, report.checkOnly, sel.sharing)...)
 	errs, tagged, data := sel.errs, sel.tagged, sel.data
 	if len(tagged) == 0 {
 		if len(errs) == 0 && sel.prerelease && !report.silent {
@@ -268,7 +268,6 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	for i := range sel.refused {
 		_ = check(&sel.refused[i].release, sel.refused[i].tag) // the release has its error
 	}
-	uses := countTagNames(data, sel.refused)
 	var ready []release
 	var readyData []tagmanager.TemplateData
 	for i := range tagged {
@@ -282,7 +281,7 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	}
 	printCommitResult(committed, readyData, failed, report.silent)
 
-	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, uses, blocked, report.silent))...)
+	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, sel.sharing, blocked, report.silent))...)
 }
 
 // commitReleases makes the release commit. A commit of one release uses the
@@ -298,23 +297,10 @@ func commitReleases(tm tagmanager.TagManager, tagged []release, data []tagmanage
 	return tm.CommitChanges(data, exclude)
 }
 
-// countTagNames counts the releases of each tag name. A module with an error
-// still shares its tag name.
-func countTagNames(data []tagmanager.TemplateData, refused []refusedRelease) map[string]int {
-	uses := map[string]int{}
-	for i := range data {
-		uses[data[i].Tag]++
-	}
-	for i := range refused {
-		uses[refused[i].tag]++
-	}
-	return uses
-}
-
 // createReleaseTags creates one tag for each distinct tag name that is not
-// blocked. data has one entry for each release, and uses comes from
-// countTagNames. A tag of two or more releases uses the settings of the root, so the order of the modules has no effect.
-func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, uses map[string]int, blocked map[string]error, silent bool) error {
+// blocked. data has one entry for each release. sharing has the settings of all
+// releases of a tag name, also of those with an error.
+func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, sharing map[string][]*tagmanager.Config, blocked map[string]error, silent bool) error {
 	var errs []error
 	seen := map[string]bool{}
 	for i := range releases {
@@ -327,7 +313,7 @@ func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagm
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, createReleaseTag(tm, releases[i], uses[tagName] > 1, silent))
+		errs = append(errs, createReleaseTag(tm, releases[i], sharing[tagName], silent))
 	}
 	return errors.Join(errs...)
 }
@@ -363,6 +349,9 @@ type releaseSelection struct {
 	skipped  []string                  // warnings for untagged files that git does not list
 	errs     []error
 
+	// sharing has, for each tag name, the settings of the releases that get it
+	sharing map[string][]*tagmanager.Config
+
 	prerelease bool // a pre-release got no tag, by configuration
 }
 
@@ -379,7 +368,7 @@ func (u *unstagedRelease) cannotCommit() error {
 func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelection {
 	// git add marks a conflict as resolved, so this check comes first.
 	unmerged := sync.OnceValue(tm.CheckUnmerged)
-	sel := releaseSelection{}
+	sel := releaseSelection{sharing: map[string][]*tagmanager.Config{}}
 	drop := func(r *release, err error) {
 		sel.errs = append(sel.errs, err)
 		sel.dropped = append(sel.dropped, r.name())
@@ -398,7 +387,11 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 		autoCreate := tm.IsAutoCreateEnabled()
 		wanted := tm.ShouldCreateTag(r.version)
 		data := tm.TemplateData(r.version)
+		settings := tm.GetConfig()
 		restore()
+		if wanted {
+			sel.sharing[data.Tag] = append(sel.sharing[data.Tag], settings)
+		}
 
 		switch {
 		case !wanted:
@@ -413,7 +406,7 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 			// a submodule, then stops only its own release.
 			if r.file != "" {
 				if err := unmerged(); err != nil {
-					return releaseSelection{errs: append(sel.errs, err)}
+					return releaseSelection{errs: append(sel.errs, err), sharing: sel.sharing}
 				}
 				if err := tm.StageFile(r.file); err != nil {
 					sel.exclude = append(sel.exclude, r.file)
@@ -501,8 +494,9 @@ func printWarning(warning string, silent bool) {
 	printer.PrintWarning(warning)
 }
 
-// tagsToCheck gives the tag names of releases that get no tag.
-func tagsToCheck(tm tagmanager.TagManager, releases []release) []refusedRelease {
+// tagsToCheck gives the tag names of releases that get no tag, and adds their
+// settings to sharing.
+func tagsToCheck(tm tagmanager.TagManager, releases []release, sharing map[string][]*tagmanager.Config) []refusedRelease {
 	var checks []refusedRelease
 	for i := range releases {
 		r := &releases[i]
@@ -511,7 +505,9 @@ func tagsToCheck(tm tagmanager.TagManager, releases []release) []refusedRelease 
 			continue // no module config, so no tag name
 		}
 		if tm.ShouldCreateTag(r.version) {
-			checks = append(checks, refusedRelease{release: *r, tag: tm.TemplateData(r.version).Tag})
+			tag := tm.TemplateData(r.version).Tag
+			sharing[tag] = append(sharing[tag], tm.GetConfig())
+			checks = append(checks, refusedRelease{release: *r, tag: tag})
 		}
 		cleanup()
 	}
@@ -543,17 +539,15 @@ func printCommitResult(committed bool, data []tagmanager.TemplateData, failed []
 
 // createReleaseTag creates the tag of one release, with the settings of its
 // module. A shared tag keeps the prefix of the module and no other setting.
-func createReleaseTag(tm tagmanager.TagManager, r release, shared, silent bool) error {
+func createReleaseTag(tm tagmanager.TagManager, r release, sharing []*tagmanager.Config, silent bool) error {
 	root := tm.GetConfig()
 	restore, err := applyModuleTagConfig(tm, r.path, r.cfg)
 	if err != nil {
 		return fmt.Errorf("failed to set the tag settings for %q: %w", r.path, err)
 	}
 	defer restore()
-	if plugin, ok := tm.(*tagmanager.TagManagerPlugin); ok && shared {
-		cfg := *root
-		cfg.Prefix = plugin.GetConfig().Prefix
-		plugin.SetConfig(&cfg)
+	if plugin, ok := tm.(*tagmanager.TagManagerPlugin); ok {
+		plugin.SetConfig(tagmanager.SharedConfig(root, sharing))
 	}
 
 	tagName := tm.FormatTagName(r.version)

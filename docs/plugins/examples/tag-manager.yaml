@@ -39,11 +39,12 @@ plugins:
     # "enabled" in a module has no effect.
     # In "sley bump", a commit for one module uses the template of that module,
     # and a commit for two or more modules uses the template of the root. A tag
-    # that two or more modules share uses the root settings and keeps the prefix
-    # of its modules. These rules count the modules that get a tag in the run,
-    # not all modules in the commit. A shared tag also counts a module that
-    # fails or is refused.
-    # "sley tag create --all" also gives a shared tag the root settings. It counts
+    # that two or more modules share keeps the prefix of its modules. For push,
+    # sign, annotate, signing-key and message-template, it uses the value of the
+    # modules when they all agree, and the root value when they do not. These
+    # rules count the modules that get a tag in the run, not all modules in the
+    # commit. A shared tag also counts a module that fails or is refused.
+    # "sley tag create --all" uses the same rule for a shared tag. It counts
     # each selected module whose version it can read: "auto-create" and
     # "tag-prereleases" have no effect there. --push and --message win.
     # "sley tag create", "list" and "push" without a tag name stop when the
