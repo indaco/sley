@@ -2,6 +2,7 @@ package tag
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -406,6 +407,10 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 	// The remote goes first: a failure that leaves the tag there also leaves the local tag, for a second run.
 	if cmd.Bool("remote") {
 		if err := tc.gitOps.DeleteRemoteTag(ctx, tagName); err != nil {
+			// A second run stops in the same place for this refusal
+			if errors.Is(err, tagmanager.ErrNoRemoteRef) {
+				return fmt.Errorf("failed to delete remote tag, local tag %s kept (to delete only the local tag, run \"sley tag delete %s\"): %w", tagName, tagName, err)
+			}
 			return fmt.Errorf("failed to delete remote tag, local tag %s kept: %w", tagName, err)
 		}
 		printer.PrintFaint(fmt.Sprintf("Deleted remote tag %s", printer.Info(tagName)))
