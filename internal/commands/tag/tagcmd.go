@@ -236,7 +236,8 @@ func (tc *TagCommand) createTagForPath(ctx context.Context, cmd *cli.Command, cf
 
 // createTagsForAllModules iterates all modules in the execution context and
 // creates a tag for each one. It continues on individual module failure and
-// returns a summary error if any modules failed.
+// returns a summary error if any modules failed. An invalid module config is the
+// exception: it stops the run before the first tag.
 func (tc *TagCommand) createTagsForAllModules(ctx context.Context, cmd *cli.Command, cfg *config.Config, execCtx *clix.ExecutionContext) error {
 	var failedModules []string
 	totalModules := len(execCtx.Modules)

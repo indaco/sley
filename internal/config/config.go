@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -199,9 +201,15 @@ func loadConfigFromPath(filePath string) (*Config, error) {
 }
 
 // LoadConfigFromDir loads a .sley.yaml configuration from the specified directory.
-// If no config file exists in that directory, it returns (nil, nil).
+// If no config file exists in that directory, or the file has no settings, it
+// returns (nil, nil).
 func LoadConfigFromDir(dir string) (*Config, error) {
-	return loadConfigFromPath(filepath.Join(dir, ".sley.yaml"))
+	cfg, err := loadConfigFromPath(filepath.Join(dir, ".sley.yaml"))
+	// The decoder gives EOF for a file that is empty or has only comments.
+	if errors.Is(err, io.EOF) {
+		return nil, nil
+	}
+	return cfg, err
 }
 
 // MergePluginConfig is a deprecated alias for [MergeConfig].

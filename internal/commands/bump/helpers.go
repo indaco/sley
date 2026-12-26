@@ -232,8 +232,10 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 		return nil
 	}
 
-	sel := selectReleases(tm, releases)
-	sel.refused = append(sel.refused, tagsToCheck(tm, report.checkOnly, sel.sharing)...)
+	sel := planReleases(tm, releases, report.checkOnly)
+	if sel.stop {
+		return errors.Join(sel.errs...)
+	}
 	errs, tagged, data := sel.errs, sel.tagged, sel.data
 	if len(tagged) == 0 {
 		if len(errs) == 0 && sel.prerelease && !report.silent {
@@ -353,6 +355,7 @@ type releaseSelection struct {
 	sharing map[string][]*tagmanager.Config
 
 	prerelease bool // a pre-release got no tag, by configuration
+	stop       bool // the run makes no commit and no tag
 }
 
 // unstagedRelease is a release without a tag, whose file git add refused.
@@ -363,6 +366,18 @@ type unstagedRelease struct {
 
 func (u *unstagedRelease) cannotCommit() error {
 	return fmt.Errorf("cannot commit %q: %w", u.release.file, u.err)
+}
+
+// planReleases selects the releases, and adds the tag names of checkOnly.
+func planReleases(tm tagmanager.TagManager, releases, checkOnly []release) releaseSelection {
+	sel := selectReleases(tm, releases)
+	checks, err := tagsToCheck(tm, checkOnly, sel.sharing)
+	if err != nil {
+		sel.errs = append(sel.errs, err)
+		sel.stop = true
+	}
+	sel.refused = append(sel.refused, checks...)
+	return sel
 }
 
 func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelection {
@@ -381,7 +396,9 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 		r := &releases[i]
 		restore, err := applyModuleTagConfig(tm, r.path, r.cfg)
 		if err != nil {
-			drop(r, fmt.Errorf("failed to set the tag settings for %q: %w", r.path, err))
+			// The tag name is unknown, and it can be one that other modules share.
+			drop(r, moduleSettingsError(r, err))
+			sel.stop = true
 			continue
 		}
 		autoCreate := tm.IsAutoCreateEnabled()
@@ -406,7 +423,7 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 			// a submodule, then stops only its own release.
 			if r.file != "" {
 				if err := unmerged(); err != nil {
-					return releaseSelection{errs: append(sel.errs, err), sharing: sel.sharing}
+					return releaseSelection{errs: append(sel.errs, err), sharing: sel.sharing, stop: true}
 				}
 				if err := tm.StageFile(r.file); err != nil {
 					sel.exclude = append(sel.exclude, r.file)
@@ -495,14 +512,15 @@ func printWarning(warning string, silent bool) {
 }
 
 // tagsToCheck gives the tag names of releases that get no tag, and adds their
-// settings to sharing.
-func tagsToCheck(tm tagmanager.TagManager, releases []release, sharing map[string][]*tagmanager.Config) []refusedRelease {
+// settings to sharing. A module config that does not load is an error, because
+// its tag name is unknown.
+func tagsToCheck(tm tagmanager.TagManager, releases []release, sharing map[string][]*tagmanager.Config) ([]refusedRelease, error) {
 	var checks []refusedRelease
 	for i := range releases {
 		r := &releases[i]
 		cleanup, err := applyModuleTagConfig(tm, r.path, r.cfg)
 		if err != nil {
-			continue // no module config, so no tag name
+			return nil, moduleSettingsError(r, err)
 		}
 		if tm.ShouldCreateTag(r.version) {
 			tag := tm.TemplateData(r.version).Tag
@@ -511,7 +529,11 @@ func tagsToCheck(tm tagmanager.TagManager, releases []release, sharing map[strin
 		}
 		cleanup()
 	}
-	return checks
+	return checks, nil
+}
+
+func moduleSettingsError(r *release, err error) error {
+	return fmt.Errorf("no commit and no tag: failed to set the tag settings for %q: %w", r.path, err)
 }
 
 // printCommitResult reports the commit. A warning goes to stderr when the

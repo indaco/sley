@@ -420,11 +420,9 @@ func TestCommitAndTagReleases_BadModuleConfig(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "web/.version") {
 		t.Errorf("error: got %v, want it to name web/.version", err)
 	}
-	if want := []string{"chore(release): api/v1.0.0"}; !slices.Equal(rec.commits, want) {
-		t.Errorf("commits: got %v, want %v", rec.commits, want)
-	}
-	if want := []string{"api/v1.0.0"}; !slices.Equal(rec.tags, want) {
-		t.Errorf("tags: got %v, want %v", rec.tags, want)
+	// The tag name of web is unknown and api can share it, so nothing is released.
+	if len(rec.commits) > 0 || len(rec.tags) > 0 {
+		t.Errorf("got commits %v and tags %v, want none", rec.commits, rec.tags)
 	}
 }
 
@@ -676,14 +674,18 @@ func TestTagsToCheck(t *testing.T) {
 	_, plugin, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
 	stable := semver.SemVersion{Major: 1}
 
-	got := tagsToCheck(plugin, []release{
-		{version: stable, path: "bad/.version", cfg: &config.Config{}},
+	got, err := tagsToCheck(plugin, []release{
 		{version: semver.SemVersion{Major: 1, PreRelease: "rc.1"}, path: "pre/.version"},
 		{version: stable, path: "api/.version"},
 	}, map[string][]*tagmanager.Config{})
 
-	if len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
+	if err != nil || len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
 		t.Errorf("got %+v, want the api release with v1.0.0", got)
+	}
+
+	_, err = tagsToCheck(plugin, []release{{version: stable, path: "bad/.version", cfg: &config.Config{}}}, map[string][]*tagmanager.Config{})
+	if err == nil {
+		t.Error("got nil, want the error of the bad module config")
 	}
 }
 

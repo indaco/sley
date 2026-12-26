@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -374,6 +375,23 @@ func TestMergePluginConfig(t *testing.T) {
 				if len(merged.Workspace.Modules) != 1 || merged.Workspace.Modules[0].Name != "root-mod" {
 					t.Errorf("workspace should come from root, got modules: %+v", merged.Workspace.Modules)
 				}
+			}
+		})
+	}
+}
+
+func TestLoadConfigFromDir_NoSettings(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "comment only": "# nothing\n", "blank lines": "\n\n"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".sley.yaml"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadConfigFromDir(dir)
+
+			if cfg != nil || err != nil {
+				t.Errorf("got %+v, error %v; want nil, nil", cfg, err)
 			}
 		})
 	}

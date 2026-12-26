@@ -167,3 +167,22 @@ func runCreateAll(t *testing.T, tc *TagCommand, cfg *config.Config, modules []*w
 	}
 	return cmd.Run(t.Context(), append([]string{"create"}, args...))
 }
+
+func TestCreateTag_ModuleConfigWithoutSettings(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "comment only": "# nothing\n"} {
+		t.Run(name, func(t *testing.T) {
+			writeModules(t, "", "")
+			if err := os.WriteFile(filepath.Join("a", ".sley.yaml"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var log []string
+			tc := NewTagCommand(recordingTagOps(&log))
+
+			err := tc.createTagForPath(t.Context(), &cli.Command{}, defaultTagEnabledConfig(t), filepath.Join("a", ".version"))
+
+			if err != nil || len(log) != 1 {
+				t.Errorf("got error %v, git writes %q; want one tag", err, log)
+			}
+		})
+	}
+}

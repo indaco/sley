@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
@@ -18,11 +19,15 @@ import (
 // recordingRegistry has a tag manager that writes each git write to the log.
 func recordingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, staged ...*[]string) *plugins.PluginRegistry {
 	t.Helper()
-	return refusingRegistry(t, cfg, log, "", staged...)
+	return faultyRegistry(t, cfg, log, gitFaults{}, staged...)
 }
 
-// refusingRegistry is a recordingRegistry whose git add refuses the file refused.
-func refusingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, refused string, staged ...*[]string) *plugins.PluginRegistry {
+// gitFaults names the file that git add refuses, and the file that the commit
+// does not have.
+type gitFaults struct{ refused, absent string }
+
+// faultyRegistry is a recordingRegistry with git faults.
+func faultyRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, faults gitFaults, staged ...*[]string) *plugins.PluginRegistry {
 	t.Helper()
 	add := func(format string, args ...any) { *log = append(*log, fmt.Sprintf(format, args...)) }
 	plugin := newTestTagManagerPlugin(cfg, &tagmanager.MockGitTagOperations{
@@ -33,8 +38,14 @@ func refusingRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, refus
 	}, &tagmanager.MockGitCommitOperations{
 		GetModifiedFilesFn: func(context.Context) ([]string, error) { return []string{"f"}, nil },
 		CommitFn:           func(_ context.Context, msg string) error { add("commit %s", msg); return nil },
+		CheckCommittedVersionFn: func(_ context.Context, path, _ string) error {
+			if path == faults.absent {
+				return core.ErrNotInCommit
+			}
+			return nil
+		},
 		StageFilesFn: func(_ context.Context, files ...string) error {
-			if slices.Contains(files, refused) {
+			if slices.Contains(files, faults.refused) {
 				return errors.New("refused")
 			}
 			for _, list := range staged {
@@ -234,6 +245,7 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 		// how module b gets no tag: its own error, or a refusal of its file
 		failed  bool
 		refused bool
+		absent  bool // the commit does not have its file
 		wantErr bool
 	}{
 		{name: "first module off", rootOn: true, a: moduleSection(off), want: signed("v1.0.0")},
@@ -246,6 +258,7 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 		{name: "one setting agrees", rootOn: true, a: moduleSection(off), b: moduleSection("    push: false\n"), want: []string{"commit chore(release): v1.0.0", "signed v1.0.0 ROOT"}},
 		{name: "failed module agrees", rootOn: true, a: moduleSection(off), b: moduleSection(off), want: []string{"commit chore(release): v1.0.0", "lightweight v1.0.0"}, failed: true},
 		{name: "refused module agrees", rootOn: true, a: moduleSection(off), b: moduleSection(off), want: []string{"commit chore(release): v1.0.0", "lightweight v1.0.0"}, refused: true, wantErr: true},
+		{name: "module not in the commit", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), absent: true, wantErr: true},
 		{name: "failed module on root", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), failed: true},
 		{name: "failed module off root", a: moduleSection(on), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}, failed: true},
 		{name: "refused module on root", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), refused: true, wantErr: true},
@@ -261,8 +274,11 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 				Push: tt.rootOn, Sign: tt.rootOn, SigningKey: "ROOT",
 			}
 			registry := recordingRegistry(t, root, &log)
-			if tt.refused {
-				registry = refusingRegistry(t, root, &log, filepath.Join("b", ".version"))
+			switch b := filepath.Join("b", ".version"); {
+			case tt.refused:
+				registry = faultyRegistry(t, root, &log, gitFaults{refused: b})
+			case tt.absent:
+				registry = faultyRegistry(t, root, &log, gitFaults{absent: b})
 			}
 			cfg := rootTagConfig(&config.TagManagerConfig{
 				Enabled: true, AutoCreate: new(true), Push: &tt.rootOn, Sign: &tt.rootOn, SigningKey: "ROOT",
@@ -290,6 +306,39 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 			}
 			if got := registry.GetTagManager().GetConfig(); got != root {
 				t.Errorf("config after the run: got %+v, want the root config", got)
+			}
+		})
+	}
+}
+
+// A module config can break after the version files are written, for example by
+// a post-bump extension. Its tag name is unknown, so the run must publish nothing.
+func TestCommitAndTagReleases_BrokenModuleConfig(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("module failed %v", failed), func(t *testing.T) {
+			writeModuleConfigs(t, map[string]string{"a": "", "b": moduleSection("    push: [\n")})
+			var log []string
+			registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v", Push: true}, &log)
+			cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), Push: new(true)})
+			var releases []release
+			for _, module := range []string{"a", "b"} {
+				releases = append(releases, release{
+					version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version"), cfg: cfg,
+				})
+			}
+			report := releaseReport{silent: true}
+			if failed {
+				releases, report.checkOnly = releases[:1], releases[1:]
+			}
+
+			err := commitAndTagReleases(registry, releases, report)
+
+			want := filepath.Join("b", ".sley.yaml")
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("got error %v, want one with %q", err, want)
+			}
+			if len(log) > 0 {
+				t.Errorf("got git writes %q, want none", log)
 			}
 		})
 	}
