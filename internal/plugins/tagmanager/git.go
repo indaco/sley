@@ -280,11 +280,12 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 // lease rejected ref, and other that the delete also matched a different ref.
 func rejectedRefs(output, ref string) (found, other bool) {
 	for line := range strings.Lines(output) {
-		// A status line has the flag, "<from>:<to>" and the summary, with tabs
-		// between them. Each flag counts: "!" is a rejected ref, and "-" or "="
-		// can be a ref for which a remote helper does not report the rejection.
+		// A status line has a one-character flag, "<from>:<to>" and the summary,
+		// with tabs between them. A "To <url>" line can also have tabs. Each flag
+		// counts: "!" is a rejected ref, and "-" or "=" can be a ref for which a
+		// remote helper does not report the rejection.
 		fields := strings.Split(line, "\t")
-		if len(fields) < 3 {
+		if len(fields) < 3 || len(fields[0]) != 1 {
 			continue
 		}
 		switch _, to, _ := strings.Cut(fields[1], ":"); {
