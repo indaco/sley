@@ -262,6 +262,8 @@ func (g *OSGitTagOperations) checkRemoteRef(ctx context.Context, ref string) err
 			return fmt.Errorf("git push --dry-run failed: %w", err)
 		}
 	}
+	// A remote helper that reports the tag as unknown gives the same line as a
+	// missing tag, so both are refused.
 	if !found || other {
 		return fmt.Errorf("unable to delete %q: remote ref does not exist", ref)
 	}
