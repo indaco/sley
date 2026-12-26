@@ -150,12 +150,25 @@ func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
 	return tag, nil
 }
 
+// pushesSubmodulesOnly reports that git push uses the "only" mode.
+func (g *OSGitTagOperations) pushesSubmodulesOnly(ctx context.Context) bool {
+	// git push makes one mode from the two keys, and the last one wins
+	cmd := g.execCommandContext(ctx, "git", "config", "--get-regexp", `^(push\.recursesubmodules|submodule\.recurse)$`)
+	// git config reads GIT_CONFIG, but git push does not
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_CONFIG=") })
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	lines := strings.TrimSpace(string(out))
+	return lines[strings.LastIndex(lines, "\n")+1:] == "push.recursesubmodules only"
+}
+
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
 	args := []string{"push"}
 	// With "only", git pushes no tag and exits 0. "check" pushes the tag, but
 	// still stops if a submodule commit is not on a remote.
-	mode, err := g.execCommandContext(ctx, "git", "config", "--get", "push.recurseSubmodules").Output()
-	if err == nil && strings.TrimSpace(string(mode)) == "only" {
+	if g.pushesSubmodulesOnly(ctx) {
 		args = append(args, "--recurse-submodules=check")
 	}
 	// A leading "+" in a short name forces the push
