@@ -151,8 +151,15 @@ func (g *OSGitTagOperations) GetLatestTag(ctx context.Context) (string, error) {
 }
 
 func (g *OSGitTagOperations) PushTag(ctx context.Context, name string) error {
+	args := []string{"push"}
+	// With "only", git pushes no tag and exits 0. "check" pushes the tag, but
+	// still stops if a submodule commit is not on a remote.
+	mode, err := g.execCommandContext(ctx, "git", "config", "--get", "push.recurseSubmodules").Output()
+	if err == nil && strings.TrimSpace(string(mode)) == "only" {
+		args = append(args, "--recurse-submodules=check")
+	}
 	// A leading "+" in a short name forces the push
-	cmd := g.execCommandContext(ctx, "git", "push", "origin", "refs/tags/"+name)
+	cmd := g.execCommandContext(ctx, "git", append(args, "origin", "refs/tags/"+name)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
