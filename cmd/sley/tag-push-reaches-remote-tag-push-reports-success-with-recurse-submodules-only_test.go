@@ -29,6 +29,8 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 		localTag string
 		// gitConfig sets GIT_CONFIG, which git push does not read
 		gitConfig bool
+		// followTags sets push.followTags with a second annotated tag
+		followTags bool
 		args      []string
 		tags      []string
 	}{
@@ -48,6 +50,8 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 			args: []string{"bump", "patch", "--all"}, tags: []string{"a/v1.0.1", "b/v1.0.1"}},
 		{name: "tag push with GIT_CONFIG set", config: enabled, files: one, localTag: "v1.0.0", gitConfig: true,
 			args: []string{"tag", "push", "v1.0.0"}, tags: []string{"v1.0.0"}},
+		{name: "tag push with push.followTags", config: enabled, files: one, localTag: "v1.0.0", followTags: true,
+			args: []string{"tag", "push", "v1.0.0"}, tags: []string{"v1.0.0"}},
 	}
 
 	for _, tt := range tests {
@@ -65,6 +69,11 @@ func TestRegression_TagPushReachesRemoteWithSubmodulesOnly(t *testing.T) {
 			gitOutput(t, dir, "config", "push.recurseSubmodules", "only")
 			if tt.gitConfig {
 				t.Setenv("GIT_CONFIG", os.DevNull)
+			}
+
+			if tt.followTags {
+				gitOutput(t, dir, "tag", "-a", "private-wip", "-m", "wip")
+				gitOutput(t, dir, "config", "push.followTags", "true")
 			}
 
 			out, err := runSley(t, dir, tt.args...)

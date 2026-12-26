@@ -307,8 +307,8 @@ func TestOSGitTagOperations_GetLatestTag(t *testing.T) {
 func TestOSGitTagOperations_PushTag(t *testing.T) {
 	const query = `git config --get-regexp ^(push\.recursesubmodules|submodule\.recurse)$`
 	// The full ref keeps a leading "+" from forcing the push
-	const plain = "git push origin refs/tags/v1.0.0"
-	const checked = "git push --recurse-submodules=check origin refs/tags/v1.0.0"
+	const plain = "git push --no-follow-tags origin refs/tags/v1.0.0"
+	const checked = "git push --no-follow-tags --recurse-submodules=check origin refs/tags/v1.0.0"
 
 	tests := []struct {
 		name   string
