@@ -108,7 +108,7 @@ func TestRegression_TagDeleteRemoteKeepsBranch_PushURL(t *testing.T) {
 		{name: "tag only on the second push repository", push: [][]string{nil, {tag}}},
 		{name: "branch that starts with refs/tags/ on the second push repository", push: [][]string{{tag}, {branch}}, refusal: missing},
 		{name: "tag and that branch on the second push repository", push: [][]string{{tag}, {tag, branch}}, refusal: "matches more than one"},
-		{name: "longer ref that the delete cannot match", push: [][]string{{tag, "refs/foo/refs/tags/v1.0.0"}}},
+		{name: "longer ref that the delete cannot match", push: [][]string{{tag}, {"refs/foo/refs/tags/v1.0.0"}}},
 	}
 
 	for _, tt := range tests {
