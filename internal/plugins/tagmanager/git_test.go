@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/indaco/sley/internal/core"
 )
 
 // createTestGitTagOps creates an OSGitTagOperations with a custom exec.CommandContext for testing.
@@ -472,6 +474,7 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 		none   = `printf 'To /a\n-\t:refs/tags/v1.0.0\t[deleted]\nDone\n'`
 		longer = `printf 'To /a\n!\t(delete):refs/heads/refs/tags/v1.0.0\t[rejected] (stale info)\nDone\n'; exit 1`
 		gone   = `unable to delete "refs/tags/v1.0.0": remote ref does not exist`
+		both   = `unable to delete "refs/tags/v1.0.0": the name also matches a different ref on the remote`
 	)
 
 	tests := []struct {
@@ -490,10 +493,10 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 		{name: "no status line", check: "true", wantErr: gone, noRef: true},
 		{name: "only a longer ref", check: longer, wantErr: gone, noRef: true},
 		{name: "longer ref on one of two repositories", check: none + "; " + longer, wantErr: gone, noRef: true},
-		{name: "longer ref that a remote reports as unknown", check: `printf -- '-\t:refs/heads/refs/tags/v1.0.0\t[deleted]\n'; ` + tag, wantErr: gone},
-		{name: "longer ref that a remote reports as up to date", check: `printf -- '=\t:refs/heads/refs/tags/v1.0.0\t[up to date]\n'; ` + tag, wantErr: gone},
+		{name: "longer ref that a remote reports as unknown", check: `printf -- '-\t:refs/heads/refs/tags/v1.0.0\t[deleted]\n'; ` + tag, wantErr: both},
+		{name: "longer ref that a remote reports as up to date", check: `printf -- '=\t:refs/heads/refs/tags/v1.0.0\t[up to date]\n'; ` + tag, wantErr: both},
 		{name: "push URL with tabs", check: `printf 'To /a\tb\tc\n'; ` + tag, push: "true", pushed: true},
-		{name: "tag and longer ref on two repositories", check: tag[:len(tag)-len("; exit 1")] + "; " + longer, wantErr: gone},
+		{name: "tag and longer ref on two repositories", check: tag[:len(tag)-len("; exit 1")] + "; " + longer, wantErr: both},
 		{name: "tag and a second match on one repository", check: "echo 'dst refspec matches more than one' >&2; " + tag, wantErr: "dst refspec matches more than one: exit status 1"},
 		{name: "rejected with exit 1 and no status line", check: "echo 'access denied' >&2; exit 1", wantErr: "access denied: exit status 1"},
 		{name: "failure after the status of the tag", check: "echo 'no route' >&2; " + tag[:len(tag)-1] + "128", wantErr: "no route: exit status 128"},
@@ -521,8 +524,8 @@ func TestOSGitTagOperations_DeleteRemoteTag(t *testing.T) {
 			if gotErr != tt.wantErr {
 				t.Errorf("got error %q, want %q", gotErr, tt.wantErr)
 			}
-			if got := errors.Is(err, ErrNoRemoteRef); got != tt.noRef {
-				t.Errorf("errors.Is(err, ErrNoRemoteRef) got %t, want %t", got, tt.noRef)
+			if got := errors.Is(err, core.ErrNoRemoteRef); got != tt.noRef {
+				t.Errorf("errors.Is(err, core.ErrNoRemoteRef) got %t, want %t", got, tt.noRef)
 			}
 			want := []string{check}
 			if tt.pushed {

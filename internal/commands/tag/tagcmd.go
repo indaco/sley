@@ -408,8 +408,8 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 	if cmd.Bool("remote") {
 		if err := tc.gitOps.DeleteRemoteTag(ctx, tagName); err != nil {
 			// A second run stops in the same place for this refusal
-			if errors.Is(err, tagmanager.ErrNoRemoteRef) {
-				return fmt.Errorf("failed to delete remote tag, local tag %s kept (if the remote does not have the tag, run 'sley tag delete <tag>' without --remote): %w", tagName, err)
+			if errors.Is(err, core.ErrNoRemoteRef) {
+				return fmt.Errorf("failed to delete remote tag, local tag %s kept (if no push URL of origin shows the tag with 'git ls-remote --tags <push-url>', run 'sley tag delete <tag-name>' without --remote): %w", tagName, err)
 			}
 			return fmt.Errorf("failed to delete remote tag, local tag %s kept: %w", tagName, err)
 		}
@@ -419,7 +419,7 @@ func (tc *TagCommand) runDeleteCmd(ctx context.Context, cmd *cli.Command, _ *con
 	if err := tc.gitOps.DeleteTag(ctx, tagName); err != nil {
 		// A second run with --remote would stop at the missing remote tag
 		if cmd.Bool("remote") {
-			return fmt.Errorf("failed to delete local tag (the remote tag is deleted, run 'sley tag delete <tag>' without --remote): %w", err)
+			return fmt.Errorf("failed to delete local tag (the remote tag is deleted, run 'sley tag delete <tag-name>' without --remote): %w", err)
 		}
 		return fmt.Errorf("failed to delete local tag: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/indaco/sley/internal/clix"
 	"github.com/indaco/sley/internal/config"
+	"github.com/indaco/sley/internal/core"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
 	"github.com/indaco/sley/internal/testutils"
@@ -1446,8 +1447,8 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 	}{
 		{name: "remote first", local: true, remote: true, wantCalls: []string{"remote", "local"}},
 		{name: "remote failure keeps the local tag", local: true, remote: true, failing: "remote", wantCalls: []string{"remote"}, wantErr: "failed to delete remote tag, local tag v1.0.0 kept", noHint: true},
-		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (if the remote does not have the tag, run 'sley tag delete <tag>' without --remote)`},
-		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run 'sley tag delete <tag>' without --remote`},
+		{name: "tag not on the remote", local: true, remote: true, failing: "missing", wantCalls: []string{"remote"}, wantErr: `failed to delete remote tag, local tag v1.0.0 kept (if no push URL of origin shows the tag with 'git ls-remote --tags <push-url>', run 'sley tag delete <tag-name>' without --remote)`},
+		{name: "local failure after the remote delete", local: true, remote: true, failing: "local", wantCalls: []string{"remote", "local"}, wantErr: `remote tag is deleted, run 'sley tag delete <tag-name>' without --remote`},
 		{name: "no local tag with remote", remote: true, wantErr: "does not exist locally", noHint: true},
 		{name: "no local tag", wantErr: "does not exist locally", noHint: true},
 		{name: "local only", local: true, wantCalls: []string{"local"}},
@@ -1470,7 +1471,7 @@ func TestRunDeleteCmd_Order(t *testing.T) {
 				deleteRemoteTag: func(context.Context, string) error {
 					if tt.failing == "missing" {
 						calls = append(calls, "remote")
-						return fmt.Errorf("unable to delete: %w", tagmanager.ErrNoRemoteRef)
+						return fmt.Errorf("unable to delete: %w", core.ErrNoRemoteRef)
 					}
 					return record("remote")
 				},
