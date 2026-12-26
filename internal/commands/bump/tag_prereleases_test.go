@@ -54,7 +54,7 @@ func TestCommitAndTagAfterBump_TagPrereleases(t *testing.T) {
 				Enabled: true, AutoCreate: true, Annotate: true, Prefix: "v", TagPrereleases: tt.root,
 			}, rec, nil, "", true)
 
-			if err := commitAndTagAfterBump(registry, tt.version, "patch", path, rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), TagPrereleases: &tt.root}), true); err != nil {
+			if err := commitAndTagAfterBump(registry, tt.version, "patch", path, settingsOf(t, registry, path, rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), TagPrereleases: &tt.root})), true); err != nil {
 				t.Fatalf("got error %v, want nil", err)
 			}
 
@@ -107,7 +107,7 @@ func TestValidateTagAvailable_TagPrereleases(t *testing.T) {
 				t.Fatalf("failed to register tag manager: %v", err)
 			}
 
-			err := validateTagAvailable(registry, tt.version, path, rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), TagPrereleases: &tt.root}))
+			_, err := validateTagAvailable(registry, tt.version, path, rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), TagPrereleases: &tt.root}))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("got error %v, want error %v", err, tt.wantErr)
 			}

@@ -156,6 +156,22 @@ func loadConfig() (*Config, error) {
 	return loadConfigFromPath(".sley.yaml")
 }
 
+var errNoSettings = errors.New("no settings")
+
+// hasNoSettings tells if each line is blank, a comment or a document marker. The
+// decoder gives EOF for such a file, and also for some files with settings.
+func hasNoSettings(data []byte) bool {
+	for line := range bytes.Lines(data) {
+		text, _, _ := bytes.Cut(line, []byte("#"))
+		switch string(bytes.TrimSpace(text)) {
+		case "", "---", "...":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // loadConfigFromPath reads and parses a .sley.yaml file at the given path.
 // If the file does not exist, it returns (nil, nil).
 func loadConfigFromPath(filePath string) (*Config, error) {
@@ -170,6 +186,9 @@ func loadConfigFromPath(filePath string) (*Config, error) {
 	var cfg Config
 	decoder := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict())
 	if err := decoder.Decode(&cfg); err != nil {
+		if errors.Is(err, io.EOF) && hasNoSettings(data) {
+			err = fmt.Errorf("%w: %w", errNoSettings, err)
+		}
 		return nil, fmt.Errorf("failed to parse config file %q: %w", filePath, err)
 	}
 
@@ -201,12 +220,11 @@ func loadConfigFromPath(filePath string) (*Config, error) {
 }
 
 // LoadConfigFromDir loads a .sley.yaml configuration from the specified directory.
-// If no config file exists in that directory, or the file has no settings, it
-// returns (nil, nil).
+// If no config file exists in that directory, or the file has only blank lines,
+// comments and document markers, it returns (nil, nil).
 func LoadConfigFromDir(dir string) (*Config, error) {
 	cfg, err := loadConfigFromPath(filepath.Join(dir, ".sley.yaml"))
-	// The decoder gives EOF for a file that is empty or has only comments.
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, errNoSettings) {
 		return nil, nil
 	}
 	return cfg, err

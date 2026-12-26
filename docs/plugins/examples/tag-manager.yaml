@@ -41,11 +41,13 @@ plugins:
     # and a commit for two or more modules uses the template of the root. A tag
     # that two or more modules share keeps the prefix of its modules. For push,
     # sign, annotate, signing-key and message-template, it uses the value of the
-    # modules when they all agree, and the root value when they do not. These
+    # modules when they all agree, and the root value when they do not. When all
+    # agree on "push: true" but not on "sign", push comes from the root. These
     # rules count the modules that get a tag in the run, not all modules in the
-    # commit. A shared tag also counts a module that fails or is refused. When the
-    # .sley.yaml of a module becomes invalid during the run, its tag name is not
-    # known, so there is no commit and no tag.
+    # commit. A shared tag also counts a module that fails or is refused.
+    # "sley bump" reads the settings of each module once, after the pre-bump
+    # hooks and before it writes the version. A later change of a module
+    # .sley.yaml, also by a post-bump hook, has no effect on that run.
     # "sley tag create --all" uses the same rule for a shared tag. It counts
     # each selected module whose version it can read: "auto-create" and
     # "tag-prereleases" have no effect there. --push wins. --message wins for

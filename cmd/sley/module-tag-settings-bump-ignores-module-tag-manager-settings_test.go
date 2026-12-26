@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -258,4 +259,62 @@ func TestRegression_TagCreateModuleSettings(t *testing.T) {
 			t.Errorf("got  %s\nwant %s", got, want)
 		}
 	})
+}
+
+// A post-bump extension can change a module config after sley read it. The run
+// keeps the settings that it read before the version files changed.
+func TestRegression_BumpKeepsModuleTagSettingsThatItRead(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen not found")
+	}
+	damage := []struct{ name, command string }{
+		{"emptied", `: > "$config"`},
+		{"invalid", `echo 'plugins: [' > "$config"`},
+		{"deleted", `rm -f "$config"`},
+	}
+	const (
+		cobraTags = "tags=[cobra/v1.0.1:tag] remote=[cobra/v1.0.1:tag]"
+		allTags   = "tags=[cobra/v1.0.1:tag kong/v1.0.1:tag] remote=[cobra/v1.0.1:tag]"
+	)
+	runs := []struct {
+		name string
+		args []string
+		tags string
+	}{
+		{"all modules", []string{"bump", "patch", "--all"}, allTags},
+		{"one path", []string{"bump", "patch", "--path", "cobra/.version"}, cobraTags},
+		{"auto for one path", []string{"bump", "auto", "--path", "cobra/.version"}, cobraTags},
+	}
+	root := tagSection("auto-create: true", `prefix: "{module_path}/v"`)
+	module := tagSection("sign: true", "push: true")
+
+	for _, run := range runs {
+		for _, change := range damage {
+			t.Run(run.name+", config "+change.name, func(t *testing.T) {
+				key := filepath.Join(t.TempDir(), "key")
+				if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+					t.Fatalf("ssh-keygen: %v, output: %s", err, out)
+				}
+				config := filepath.Join(t.TempDir(), "config")
+				hook := writeHookExtension(t, "post-bump",
+					"config=\"$(cat '"+config+"')\"\n"+change.command+"\necho '{\"success\": true}'\n")
+				dir, remote := setupModuleSettingsRepo(t, root+hook, module)
+				writeRepoFile(t, filepath.Dir(config), "config", filepath.Join(dir, "cobra", ".sley.yaml"))
+				gitOutput(t, dir, "config", "gpg.format", "ssh")
+				gitOutput(t, dir, "config", "user.signingkey", key)
+
+				out, err := runSley(t, dir, run.args...)
+				if err != nil {
+					t.Fatalf("sley %v: %v, output: %s", run.args, err, out)
+				}
+				got := releaseState(t, dir, remote)
+				if !strings.HasPrefix(got, run.tags+" ") {
+					t.Fatalf("got  %s\nwant %s, output: %s", got, run.tags, out)
+				}
+				if tag := gitOutput(t, dir, "cat-file", "tag", "cobra/v1.0.1"); !strings.Contains(tag, "SIGNATURE") {
+					t.Errorf("got an unsigned tag: %s", tag)
+				}
+			})
+		}
+	}
 }

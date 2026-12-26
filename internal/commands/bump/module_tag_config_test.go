@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/indaco/sley/internal/plugins"
 	"github.com/indaco/sley/internal/plugins/tagmanager"
 	"github.com/indaco/sley/internal/semver"
+	"github.com/indaco/sley/internal/testutils"
+	"github.com/urfave/cli/v3"
 )
 
 // recordingRegistry has a tag manager that writes each git write to the log.
@@ -59,6 +62,26 @@ func faultyRegistry(t *testing.T, cfg *tagmanager.Config, log *[]string, faults 
 		t.Fatalf("failed to register tag manager: %v", err)
 	}
 	return registry
+}
+
+// settingsOf reads the tag settings of path, as bump does before the write.
+func settingsOf(t *testing.T, registry *plugins.PluginRegistry, path string, cfg *config.Config) *tagSettings {
+	t.Helper()
+	settings, err := readTagSettings(registry.GetTagManager(), path, cfg)
+	if err != nil {
+		t.Fatalf("readTagSettings(%q): %v", path, err)
+	}
+	return settings
+}
+
+// read gives each release the tag settings of its module.
+func read(t *testing.T, registry *plugins.PluginRegistry, cfg *config.Config, releases ...release) []release {
+	t.Helper()
+	out := slices.Clone(releases)
+	for i := range out {
+		out[i].settings = settingsOf(t, registry, out[i].path, cfg)
+	}
+	return out
 }
 
 // moduleSection is the .sley.yaml of a module with these tag-manager settings.
@@ -123,7 +146,10 @@ func TestCommitAndTagAfterBump_ModuleSettings(t *testing.T) {
 			}{{"cobra", tt.cobra, tt.wantErr}, {"kong", tt.kong, false}} {
 				log = nil
 				path := filepath.Join(m.name, ".version")
-				err := commitAndTagAfterBump(registry, semver.SemVersion{Major: 1}, "patch", path, cfg, true)
+				settings, err := readTagSettings(registry.GetTagManager(), path, cfg)
+				if err == nil {
+					err = commitAndTagAfterBump(registry, semver.SemVersion{Major: 1}, "patch", path, settings, true)
+				}
 				if (err != nil) != m.err {
 					t.Errorf("%s: got error %v, want error %v", m.name, err, m.err)
 				}
@@ -163,7 +189,7 @@ func TestValidateTagAvailable_ModuleSettings(t *testing.T) {
 			}
 			cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: &tt.rootAuto})
 
-			err := validateTagAvailable(registry, semver.SemVersion{Major: 1}, "cobra/.version", cfg)
+			_, err := validateTagAvailable(registry, semver.SemVersion{Major: 1}, "cobra/.version", cfg)
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Errorf("got error %v, want nil", err)
@@ -177,15 +203,15 @@ func TestValidateTagAvailable_ModuleSettings(t *testing.T) {
 	}
 }
 
-func TestApplyModuleTagConfig_NoRootSection(t *testing.T) {
+func TestModuleTagSettings_NoRootSection(t *testing.T) {
 	writeModuleConfigs(t, map[string]string{"cobra": moduleSection("    push: true\n")})
 	plugin := tagmanager.NewTagManager(&tagmanager.Config{Prefix: "root-"})
 
-	cleanup, err := applyModuleTagConfig(plugin, "cobra/.version", &config.Config{})
+	settings, err := readTagSettings(plugin, "cobra/.version", &config.Config{})
 	if err != nil {
 		t.Fatalf("got error %v, want nil", err)
 	}
-	defer cleanup()
+	defer applyTagSettings(plugin, settings)()
 
 	if got := plugin.GetConfig(); !got.Push || got.Prefix != "v" {
 		t.Errorf("got push %v and prefix %q, want true and %q", got.Push, got.Prefix, "v")
@@ -199,7 +225,7 @@ func TestCreateTagAfterBump_AutoCreateOnlyInModule(t *testing.T) {
 	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, Annotate: true, Prefix: "v"}, &log, &staged)
 	cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true})
 
-	if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "cobra/.version", cfg, true); err != nil {
+	if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "cobra/.version", settingsOf(t, registry, "cobra/.version", cfg), true); err != nil {
 		t.Fatalf("got error %v, want nil", err)
 	}
 
@@ -212,12 +238,10 @@ func TestCreateTagAfterBump_AutoCreateOnlyInModule(t *testing.T) {
 	}
 }
 
-// The module config can change between the selection and the commit.
-func TestCommitReleases_InvalidModuleConfig(t *testing.T) {
-	writeModuleConfigs(t, map[string]string{"cobra": "plugins: ["})
+func TestCommitReleases_NoSettings(t *testing.T) {
 	var log []string
 	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true}, &log)
-	tagged := []release{{path: "cobra/.version", cfg: &config.Config{}}}
+	tagged := []release{{path: "cobra/.version"}}
 
 	committed, err := commitReleases(registry.GetTagManager(), tagged, nil, nil)
 
@@ -226,8 +250,8 @@ func TestCommitReleases_InvalidModuleConfig(t *testing.T) {
 	}
 }
 
-// Modules that share a tag name get one tag, with the settings of the root, so
-// the order of the modules does not change the result.
+// Modules that share a tag name get one tag. A setting keeps their value when
+// they all agree, and else takes the root value.
 func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 	const (
 		off     = "    push: false\n    sign: false\n    annotate: false\n"
@@ -256,6 +280,7 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 		{name: "modules agree off, root on", rootOn: true, a: moduleSection(off), b: moduleSection(off), want: []string{"commit chore(release): v1.0.0", "lightweight v1.0.0"}},
 		{name: "modules agree on, root off", a: moduleSection(on), b: moduleSection(on), want: signed("v1.0.0")},
 		{name: "one setting agrees", rootOn: true, a: moduleSection(off), b: moduleSection("    push: false\n"), want: []string{"commit chore(release): v1.0.0", "signed v1.0.0 ROOT"}},
+		{name: "push agrees, sign differs", a: moduleSection(on), b: moduleSection("    push: true\n"), want: []string{"commit chore(release): v1.0.0", "annotated v1.0.0"}},
 		{name: "failed module agrees", rootOn: true, a: moduleSection(off), b: moduleSection(off), want: []string{"commit chore(release): v1.0.0", "lightweight v1.0.0"}, failed: true},
 		{name: "refused module agrees", rootOn: true, a: moduleSection(off), b: moduleSection(off), want: []string{"commit chore(release): v1.0.0", "lightweight v1.0.0"}, refused: true, wantErr: true},
 		{name: "module not in the commit", rootOn: true, a: moduleSection(off), want: signed("v1.0.0"), absent: true, wantErr: true},
@@ -286,9 +311,10 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 			var releases []release
 			for _, module := range []string{"a", "b"} {
 				releases = append(releases, release{
-					version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version"), cfg: cfg,
+					version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version"),
 				})
 			}
+			releases = read(t, registry, cfg, releases...)
 
 			report := releaseReport{silent: true}
 			switch {
@@ -311,35 +337,130 @@ func TestCommitAndTagReleases_SharedTagName(t *testing.T) {
 	}
 }
 
-// A module config can break after the version files are written, for example by
-// a post-bump extension. Its tag name is unknown, so the run must publish nothing.
-func TestCommitAndTagReleases_BrokenModuleConfig(t *testing.T) {
-	for _, failed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("module failed %v", failed), func(t *testing.T) {
-			writeModuleConfigs(t, map[string]string{"a": "", "b": moduleSection("    push: [\n")})
-			var log []string
-			registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v", Push: true}, &log)
-			cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), Push: new(true)})
-			var releases []release
-			for _, module := range []string{"a", "b"} {
-				releases = append(releases, release{
-					version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version"), cfg: cfg,
-				})
-			}
-			report := releaseReport{silent: true}
-			if failed {
-				releases, report.checkOnly = releases[:1], releases[1:]
-			}
+// Two prefixes and two versions can give one tag name. The tag keeps the name
+// that the run checked.
+func TestCommitAndTagReleases_SharedNameOfTwoPrefixes(t *testing.T) {
+	writeModuleConfigs(t, map[string]string{"a": moduleSection("    prefix: \"v1\"\n"), "b": ""})
+	var log []string
+	root := &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "v"}
+	refused := filepath.Join("a", ".version")
+	registry := faultyRegistry(t, root, &log, gitFaults{refused: refused})
+	cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true)})
+	releases := read(t, registry, cfg,
+		release{version: semver.SemVersion{Major: 1, Patch: 1}, path: refused, file: refused},
+		release{version: semver.SemVersion{Major: 11, Patch: 1}, path: filepath.Join("b", ".version")},
+	)
 
-			err := commitAndTagReleases(registry, releases, report)
+	err := commitAndTagReleases(registry, releases, releaseReport{silent: true})
 
-			want := filepath.Join("b", ".sley.yaml")
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("got error %v, want one with %q", err, want)
-			}
-			if len(log) > 0 {
-				t.Errorf("got git writes %q, want none", log)
-			}
-		})
+	if err == nil {
+		t.Error("got nil, want the error of the refused file")
+	}
+	if want := []string{"commit chore(release): v11.0.1", "annotated v11.0.1"}; !slices.Equal(log, want) {
+		t.Errorf("got %q, want %q", log, want)
+	}
+}
+
+// A module config can change after the version files are written, for example by
+// a post-bump extension. The run keeps the settings that it read before.
+func TestCommitAndTagReleases_ConfigChangedAfterRead(t *testing.T) {
+	const (
+		commit = "commit chore(release): "
+		on     = "    push: true\n    sign: true\n    signing-key: B\n"
+		own    = "    prefix: \"x-\"\n"
+	)
+	changes := map[string]func(path string) error{
+		"invalid": func(path string) error { return os.WriteFile(path, []byte("plugins: [\n"), 0o600) },
+		"empty":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"deleted": os.Remove,
+		"different": func(path string) error {
+			return os.WriteFile(path, []byte(moduleSection("    prefix: \"y-\"\n")), 0o600)
+		},
+	}
+	runs := []struct {
+		name    string
+		modules []string
+		failed  string // a module that had an error and has no release
+		b       string
+		want    []string
+	}{
+		{name: "all modules", modules: []string{"a", "b"}, b: own + on,
+			want: []string{"commit chore(release): 2 tags\n\nv1.0.0\nx-1.0.0", "annotated v1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
+		{name: "one module", modules: []string{"b"}, b: own + on,
+			want: []string{commit + "x-1.0.0", "signed x-1.0.0 B", "push x-1.0.0"}},
+		{name: "failed module of a shared tag", modules: []string{"a"}, failed: "b", b: on,
+			want: []string{commit + "v1.0.0", "signed v1.0.0 B", "push v1.0.0"}},
+	}
+
+	for _, run := range runs {
+		for change, apply := range changes {
+			t.Run(run.name+", config "+change, func(t *testing.T) {
+				a := ""
+				if run.failed != "" {
+					a = moduleSection(on)
+				}
+				writeModuleConfigs(t, map[string]string{"a": a, "b": moduleSection(run.b)})
+				var log []string
+				root := &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "v"}
+				registry := recordingRegistry(t, root, &log)
+				cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true)})
+				releaseOf := func(module string) release {
+					return release{version: semver.SemVersion{Major: 1}, path: filepath.Join(module, ".version")}
+				}
+				var releases []release
+				for _, module := range run.modules {
+					releases = append(releases, releaseOf(module))
+				}
+				releases = read(t, registry, cfg, releases...)
+				report := releaseReport{silent: true}
+				if run.failed != "" {
+					report.checkOnly = read(t, registry, cfg, releaseOf(run.failed))
+				}
+				if err := apply(filepath.Join("b", ".sley.yaml")); err != nil {
+					t.Fatalf("failed to change the config: %v", err)
+				}
+
+				if err := commitAndTagReleases(registry, releases, report); err != nil {
+					t.Fatalf("got error %v, want nil", err)
+				}
+
+				if !slices.Equal(log, run.want) {
+					t.Errorf("got %q, want %q", log, run.want)
+				}
+			})
+		}
+	}
+}
+
+func TestCreateReleaseTag_NoSettings(t *testing.T) {
+	var log []string
+	registry := recordingRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true}, &log)
+
+	err := createReleaseTag(registry.GetTagManager(), release{path: "a/.version"}, nil, true)
+
+	if err == nil || len(log) != 0 {
+		t.Errorf("got error %v, writes %q; want an error and no write", err, log)
+	}
+}
+
+func TestCLI_BumpAuto_TagError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile(".version", []byte("1.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plugin := newTestTagManagerPlugin(&tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &tagmanager.MockGitTagOperations{
+		CreateLightweightTagFn: func(context.Context, string) error { return errors.New("no tag for you") },
+	}, &tagmanager.MockGitCommitOperations{})
+	registry := plugins.NewPluginRegistry()
+	if err := registry.RegisterTagManager(plugin); err != nil {
+		t.Fatalf("failed to register tag manager: %v", err)
+	}
+	cfg := &config.Config{Path: ".version"}
+	app := testutils.BuildCLIForTests(cfg.Path, []*cli.Command{Run(cfg, registry)})
+
+	err := app.Run(t.Context(), []string{"sley", "bump", "auto", "--path", ".version"})
+
+	if err == nil || !strings.Contains(err.Error(), "no tag for you") {
+		t.Errorf("got error %v, want the tag error", err)
 	}
 }

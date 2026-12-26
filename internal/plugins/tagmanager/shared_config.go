@@ -2,23 +2,36 @@ package tagmanager
 
 import "slices"
 
-// SharedConfig gives the settings of a tag name that releases share. sharing has
-// the settings of each of them. A setting on which they all agree keeps their
-// value, and the others take the value of root. The order has no effect.
-func SharedConfig(root *Config, sharing []*Config) *Config {
-	cfg := *sharing[0] // the tag name makes the prefix the same for all
+// SharedConfig gives the settings of a tag name that releases share. own has the
+// settings of the release that makes the tag, and sharing has those of each
+// release, also of own. A setting on which they all agree keeps their value, and
+// the others take the value of root. The prefix stays the one of own, so the tag
+// gets the name that the run checked. The order of sharing has no effect.
+//
+// If they agree to push but not to sign, root decides the push: a module that
+// wants a signed tag must not have an unsigned one pushed for it.
+func SharedConfig(root, own *Config, sharing []*Config) *Config {
+	cfg := *own
 	cfg.Push = agreed(root, sharing, func(c *Config) bool { return c.Push })
-	cfg.Sign = agreed(root, sharing, func(c *Config) bool { return c.Sign })
+	sign := func(c *Config) bool { return c.Sign }
+	if cfg.Push && !unanimous(sharing, sign) {
+		cfg.Push = root.Push
+	}
+	cfg.Sign = agreed(root, sharing, sign)
 	cfg.Annotate = agreed(root, sharing, func(c *Config) bool { return c.Annotate })
 	cfg.SigningKey = agreed(root, sharing, func(c *Config) string { return c.SigningKey })
 	cfg.MessageTemplate = agreed(root, sharing, func(c *Config) string { return c.MessageTemplate })
 	return &cfg
 }
 
-func agreed[T comparable](root *Config, sharing []*Config, get func(*Config) T) T {
+func unanimous[T comparable](sharing []*Config, get func(*Config) T) bool {
 	value := get(sharing[0])
-	if slices.ContainsFunc(sharing, func(c *Config) bool { return get(c) != value }) {
-		return get(root)
+	return !slices.ContainsFunc(sharing, func(c *Config) bool { return get(c) != value })
+}
+
+func agreed[T comparable](root *Config, sharing []*Config, get func(*Config) T) T {
+	if unanimous(sharing, get) {
+		return get(sharing[0])
 	}
-	return value
+	return get(root)
 }

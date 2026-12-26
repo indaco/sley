@@ -169,6 +169,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 		},
 		{name: "git add refuses all files", releases: two[1:], stageFails: "web/.version", wantErr: `no tag for "web/.version"`},
 		{name: "unmerged path before the first add", releases: two, unmergedErr: "unmerged path x", wantErr: "unmerged path x"},
+		{name: "unmerged path with a module that had an error", releases: two[:1], checkOnly: two[1:], failed: []string{"web"}, unmergedErr: "unmerged path x", wantErr: "unmerged path x"},
 		{
 			name: "commit without the version of one module", releases: two, stale: "web/.version",
 			wantCommits: []string{"chore(release): 2 tags\n\napi/v1.0.0\nweb/v2.0.0"},
@@ -296,7 +297,7 @@ func TestCommitAndTagReleases(t *testing.T) {
 
 			var err error
 			output, captureErr := testutils.CaptureStdout(func() {
-				err = commitAndTagReleases(registry, tt.releases, releaseReport{failed: tt.failed, checkOnly: tt.checkOnly, silent: tt.silent})
+				err = commitAndTagReleases(registry, read(t, registry, nil, tt.releases...), releaseReport{failed: tt.failed, checkOnly: read(t, registry, nil, tt.checkOnly...), silent: tt.silent})
 			})
 			if captureErr != nil {
 				t.Fatalf("CaptureStdout: %v", captureErr)
@@ -399,30 +400,32 @@ func assertReleaseOutput(t *testing.T, output string, wantWarning, wantCommitLin
 	}
 }
 
-func TestCommitAndTagReleases_BadModuleConfig(t *testing.T) {
-	t.Chdir(t.TempDir())
-	for name, content := range map[string]string{"api": "path: .version\n", "web": "plugins: [\n"} {
-		if err := os.MkdirAll(name, 0o755); err != nil {
-			t.Fatalf("MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(name, ".sley.yaml"), []byte(content), 0o600); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-	}
-	rec := &releaseRecorder{}
-	registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "", true)
+// A release without settings must not get a tag with the root settings. The other
+// modules are released.
+func TestCommitAndTagReleases_NoSettings(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("module failed %v", checkOnly), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			rec := &releaseRecorder{}
+			registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "", true)
+			releases := read(t, registry, nil, release{version: semver.SemVersion{Major: 1}, path: "api/.version"})
+			web := release{version: semver.SemVersion{Major: 2}, path: "web/.version"}
+			report := releaseReport{silent: true}
+			if checkOnly {
+				report.checkOnly = []release{web}
+			} else {
+				releases = append(releases, web)
+			}
 
-	err := commitAndTagReleases(registry, []release{
-		{version: semver.SemVersion{Major: 2}, path: "web/.version", cfg: &config.Config{}},
-		{version: semver.SemVersion{Major: 1}, path: "api/.version", cfg: &config.Config{}},
-	}, releaseReport{})
+			err := commitAndTagReleases(registry, releases, report)
 
-	if err == nil || !strings.Contains(err.Error(), "web/.version") {
-		t.Errorf("error: got %v, want it to name web/.version", err)
-	}
-	// The tag name of web is unknown and api can share it, so nothing is released.
-	if len(rec.commits) > 0 || len(rec.tags) > 0 {
-		t.Errorf("got commits %v and tags %v, want none", rec.commits, rec.tags)
+			if err == nil || !strings.Contains(err.Error(), `no tag for "web/.version": its tag settings were not read`) {
+				t.Errorf("got error %v, want the missing settings of web", err)
+			}
+			if len(rec.commits) != 1 || !slices.Equal(rec.tags, []string{"api/v1.0.0"}) {
+				t.Errorf("got commits %v and tags %v, want one commit and api/v1.0.0", rec.commits, rec.tags)
+			}
+		})
 	}
 }
 
@@ -442,9 +445,14 @@ func TestRunPerModulePostBump_Release(t *testing.T) {
 	registry, _, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Annotate: true, Prefix: "{module_path}/v"}, rec, nil, "cli/v1.0.1", true)
 	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
+	settings := map[string]*tagSettings{}
+	for _, module := range []string{"api", "web", "cli"} {
+		settings[module+"/.version"] = settingsOf(t, registry, module+"/.version", nil)
+	}
+
 	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{
 		result("api", "1.0.1"), result("web", "bad"), failed, result("cli", "1.0.1"),
-	}, registry, nil, op, "patch", true, false)
+	}, settings, registry, nil, op, "patch", true, false)
 
 	// The module error must not hide the tag error.
 	for _, want := range []string{"1 module(s) had post-bump errors: module web", "failed to create tag cli/v1.0.1"} {
@@ -485,13 +493,12 @@ func TestCommitAndTagReleases_ModuleConfigBreaksAfterCommit(t *testing.T) {
 		t.Fatalf("failed to register tag manager: %v", err)
 	}
 
-	err := commitAndTagReleases(registry, []release{{version: semver.SemVersion{Major: 1}, path: "api/.version", cfg: &config.Config{}}}, releaseReport{})
+	releases := read(t, registry, &config.Config{}, release{version: semver.SemVersion{Major: 1}, path: "api/.version"})
 
-	if err == nil || !strings.Contains(err.Error(), "api/.version") {
-		t.Errorf("error: got %v, want it to name api/.version", err)
-	}
-	if len(tags) != 0 {
-		t.Errorf("tags: got %v, want none", tags)
+	err := commitAndTagReleases(registry, releases, releaseReport{})
+
+	if err != nil || !slices.Equal(tags, []string{"v1.0.0"}) {
+		t.Errorf("got tags %v, error %v; want v1.0.0", tags, err)
 	}
 }
 
@@ -522,7 +529,7 @@ func TestPostBumpForModule_Errors(t *testing.T) {
 				Module:     &workspace.Module{Name: "api", Path: path, RelPath: "api/.version"},
 				OldVersion: tt.old,
 				NewVersion: "1.0.1",
-			}, registry, nil, "patch", tt.skipHooks)
+			}, nil, registry, nil, "patch", tt.skipHooks)
 
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("error: got %v, want %q", err, tt.want)
@@ -563,7 +570,12 @@ func TestRunPerModulePostBump_SharedTagOfModuleWithError(t *testing.T) {
 	}
 	op := operations.NewBumpOperation(nil, semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
-	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{result("api", "1.0.0"), result("web", "bad")}, registry, nil, op, "patch", true, true)
+	settings := map[string]*tagSettings{}
+	for _, module := range []string{"api", "web"} {
+		settings[module+"/.version"] = settingsOf(t, registry, module+"/.version", nil)
+	}
+
+	err := runPerModulePostBump(t.Context(), []workspace.ExecutionResult{result("api", "1.0.0"), result("web", "bad")}, settings, registry, nil, op, "patch", true, true)
 
 	if err == nil || !strings.Contains(err.Error(), `no tag "v1.0.1"`) {
 		t.Errorf("error: got %v, want the shared tag refused", err)
@@ -654,7 +666,7 @@ func TestValidateTagAvailable_PreWriteChecks(t *testing.T) {
 			commitOps.HidesChangesFn = func(context.Context, string) bool { return tt.hidden }
 			commitOps.GetModifiedFilesFn = func(context.Context) ([]string, error) { return nil, tt.status }
 
-			err := validateTagAvailable(registry, tt.version, ".version", nil)
+			_, err := validateTagAvailable(registry, tt.version, ".version", nil)
 
 			if (err != nil) != (tt.want != "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("got %v, want %q", err, tt.want)
@@ -665,27 +677,20 @@ func TestValidateTagAvailable_PreWriteChecks(t *testing.T) {
 
 func TestTagsToCheck(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := os.MkdirAll("bad", 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	if err := os.WriteFile("bad/.sley.yaml", []byte("plugins: [\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	_, plugin, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
+	registry, plugin, _ := newReleaseRegistry(t, &tagmanager.Config{Enabled: true, AutoCreate: true, Prefix: "v"}, &releaseRecorder{}, nil, "", true)
 	stable := semver.SemVersion{Major: 1}
+	releases := read(t, registry, nil,
+		release{version: semver.SemVersion{Major: 1, PreRelease: "rc.1"}, path: "pre/.version"},
+		release{version: stable, path: "api/.version"},
+	)
 
-	got, err := tagsToCheck(plugin, []release{
-		{version: semver.SemVersion{Major: 1, PreRelease: "rc.1"}, path: "pre/.version"},
-		{version: stable, path: "api/.version"},
-	}, map[string][]*tagmanager.Config{})
+	got, err := tagsToCheck(plugin, append(releases, release{version: stable, path: "bad/.version"}), map[string][]*tagmanager.Config{})
 
-	if err != nil || len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
-		t.Errorf("got %+v, want the api release with v1.0.0", got)
+	if err == nil || !strings.Contains(err.Error(), "bad/.version") {
+		t.Errorf("got error %v, want one for the release without settings", err)
 	}
-
-	_, err = tagsToCheck(plugin, []release{{version: stable, path: "bad/.version", cfg: &config.Config{}}}, map[string][]*tagmanager.Config{})
-	if err == nil {
-		t.Error("got nil, want the error of the bad module config")
+	if len(got) != 1 || got[0].tag != "v1.0.0" || got[0].release.path != "api/.version" {
+		t.Errorf("got %+v, want the api release with v1.0.0", got)
 	}
 }
 
@@ -768,11 +773,13 @@ func TestCommitAndTagReleases_BlockedTagCause(t *testing.T) {
 		return errors.New("git failed for " + path)
 	}
 
-	err := commitAndTagReleases(registry, []release{
-		{version: semver.SemVersion{Major: 1}, path: "api/.version", file: "api/.version"},
-		{version: semver.SemVersion{Major: 1}, path: "web/.version", file: "web/.version"},
-		{version: semver.SemVersion{Major: 1}, path: "cli/.version", file: "cli/.version"},
-	}, releaseReport{silent: true})
+	releases := read(t, registry, nil,
+		release{version: semver.SemVersion{Major: 1}, path: "api/.version", file: "api/.version"},
+		release{version: semver.SemVersion{Major: 1}, path: "web/.version", file: "web/.version"},
+		release{version: semver.SemVersion{Major: 1}, path: "cli/.version", file: "cli/.version"},
+	)
+
+	err := commitAndTagReleases(registry, releases, releaseReport{silent: true})
 
 	want := `no tag "v1.0.0": the check of module "web/.version" failed: git failed for web/.version`
 	if err == nil || strings.Count(err.Error(), want) != 1 {
@@ -799,7 +806,7 @@ func TestCreateTagAfterBump_Stage(t *testing.T) {
 			}
 			commitOps.GetModifiedFilesFn = func(context.Context) ([]string, error) { return nil, nil }
 
-			if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "api/.version", &config.Config{}, true); err != nil {
+			if err := createTagAfterBump(registry, semver.SemVersion{Major: 1}, "auto", "api/.version", settingsOf(t, registry, "api/.version", &config.Config{}), true); err != nil {
 				t.Fatalf("createTagAfterBump: %v", err)
 			}
 			if !slices.Equal(added, tt.want) {

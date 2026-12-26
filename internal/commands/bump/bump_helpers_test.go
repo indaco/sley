@@ -345,7 +345,7 @@ func TestExecutePreBumpValidations_RefusedDependencyFile(t *testing.T) {
 		t.Fatalf("failed to register the checker: %v", err)
 	}
 
-	err := executePreBumpValidations(registry, semver.SemVersion{Major: 1}, semver.SemVersion{}, "major", "", nil)
+	_, err := executePreBumpValidations(registry, semver.SemVersion{Major: 1}, semver.SemVersion{}, "major", "", nil)
 
 	if err == nil || !strings.Contains(err.Error(), "package.json") {
 		t.Errorf("executePreBumpValidations(): got error %v, want one that names package.json", err)
@@ -434,8 +434,8 @@ func TestPreBumpPhase_StopsWhenTheVersionFileCannotBeRead(t *testing.T) {
 			cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "touch '"+marker+"'")}}
 			registry := plugins.NewPluginRegistry()
 
-			_, _, singleErr := runAutoPreBumpPhase(t.Context(), cfg, registry, path, semver.SemVersion{}, semver.SemVersion{}, false)
-			_, multiErr := runPreBumpPhase(t.Context(), cfg, registry, nil, []*workspace.Module{{Path: path}}, "auto", false, true)
+			_, _, _, singleErr := runAutoPreBumpPhase(t.Context(), cfg, registry, path, semver.SemVersion{}, semver.SemVersion{}, false)
+			_, _, multiErr := runPreBumpPhase(t.Context(), cfg, registry, nil, []*workspace.Module{{Path: path}}, "auto", false, true)
 
 			for mode, err := range map[string]error{"single module": singleErr, "multi-module": multiErr} {
 				if fileErr, ok := errors.AsType[*apperrors.FileError](err); !ok || fileErr.Op != "read" {
@@ -595,7 +595,7 @@ func TestPreBumpPhase_StopsOnAnUnreadableVersion(t *testing.T) {
 	registry := plugins.NewPluginRegistry()
 	op := operations.NewBumpOperation(core.NewOSFileSystem(), semver.NewDefaultBumper(), operations.BumpPatch, "", "", false)
 
-	_, err := runPreBumpPhase(t.Context(), cfg, registry, op, []*workspace.Module{{Name: "ma", Path: path}}, "patch", false, false)
+	_, _, err := runPreBumpPhase(t.Context(), cfg, registry, op, []*workspace.Module{{Name: "ma", Path: path}}, "patch", false, false)
 
 	if err == nil || !strings.Contains(err.Error(), "module ma: preview failed") {
 		t.Errorf("got error %v, want a preview error", err)

@@ -84,6 +84,7 @@ func TestCreateTagsForAllModules_SharedTagName(t *testing.T) {
 		{name: "modules agree off, root on", rootOn: true, a: off, b: off, want: []string{"annotated v1.0.0 mod 1.0.0"}},
 		{name: "modules agree on, root off", a: on, b: on, want: []string{"signed v1.0.0 mod 1.0.0", "push v1.0.0"}},
 		{name: "one setting agrees", rootOn: true, a: off, b: "    push: false\n", want: []string{"signed v1.0.0 root 1.0.0"}},
+		{name: "push agrees, sign differs", a: on, b: "    push: true\n    message-template: \"mod {version}\"\n", want: []string{"annotated v1.0.0 mod 1.0.0"}},
 		{name: "first module fails, modules agree", rootOn: true, a: off, b: off, fail: []int{1}, want: []string{"annotated v1.0.0 mod 1.0.0"}, wantErr: true},
 		{name: "flags win", a: off, args: []string{"--push", "--message", "cli"}, want: []string{"annotated v1.0.0 cli", "push v1.0.0"}},
 	}

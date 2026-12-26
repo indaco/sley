@@ -339,7 +339,7 @@ func planModuleTags(cfg *config.Config, modules []*workspace.Module) ([]moduleTa
 	root := buildTagManagerConfig(cfg)
 	for i := range tags {
 		if tags[i].err == nil {
-			tags[i].config = tagmanager.SharedConfig(root, sharing[tags[i].name])
+			tags[i].config = tagmanager.SharedConfig(root, tags[i].config, sharing[tags[i].name])
 		}
 	}
 	return tags, nil

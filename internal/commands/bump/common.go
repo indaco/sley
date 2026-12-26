@@ -72,7 +72,8 @@ func executeSingleModuleBump(
 	}
 
 	// Execute all pre-bump validations after extensions have run
-	if err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, params.bumpType, execCtx.Path, cfg); err != nil {
+	settings, err := executePreBumpValidations(registry, result.NewVersion, result.PreviousVersion, params.bumpType, execCtx.Path, cfg)
+	if err != nil {
 		return err
 	}
 
@@ -92,35 +93,35 @@ func executeSingleModuleBump(
 	}
 
 	// Commit (if auto-commit enabled) and create tag after successful bump
-	return commitAndTagAfterBump(registry, result.NewVersion, params.bumpType, execCtx.Path, cfg, silentOutput(cmd))
+	return commitAndTagAfterBump(registry, result.NewVersion, params.bumpType, execCtx.Path, settings, silentOutput(cmd))
 }
 
 // executePreBumpValidations runs all validation checks before performing a bump.
-// Returns error if any validation fails.
-func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) error {
+// Returns error if any validation fails. See validateTagAvailable for the settings.
+func executePreBumpValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) (*tagSettings, error) {
 	// Validate release gates before bumping
 	if err := validateReleaseGate(registry, newVersion, previousVersion, bumpType); err != nil {
-		return err
+		return nil, err
 	}
 
 	return executeVersionValidations(registry, newVersion, previousVersion, bumpType, path, cfg)
 }
 
 // executeVersionValidations runs the validations of the version that sley writes.
-func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) error {
+func executeVersionValidations(registry *plugins.PluginRegistry, newVersion, previousVersion semver.SemVersion, bumpType, path string, cfg *config.Config) (*tagSettings, error) {
 	// Validate version policy before bumping
 	if err := validateVersionPolicy(registry, newVersion, previousVersion, bumpType); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Validate dependency consistency before bumping
 	if err := validateDependencyConsistency(registry, newVersion); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Refuse a file that the sync cannot write, before a version file changes
 	if err := operations.CheckDependencies(registry); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Validate tag availability before bumping
