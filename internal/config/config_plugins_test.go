@@ -159,12 +159,12 @@ func TestTagManagerConfig_GetSign(t *testing.T) {
 	}{
 		{
 			name:     "sign false",
-			config:   &TagManagerConfig{Sign: false},
+			config:   &TagManagerConfig{Sign: new(false)},
 			expected: false,
 		},
 		{
 			name:     "sign true",
-			config:   &TagManagerConfig{Sign: true},
+			config:   &TagManagerConfig{Sign: new(true)},
 			expected: true,
 		},
 	}

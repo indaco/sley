@@ -90,22 +90,25 @@ func calculateNewBuild(meta string, preserveMeta bool, currentBuild string) stri
 }
 
 // validateTagAvailable checks if a tag can be created for the version.
-// Returns nil if tag manager is not enabled or tag is available.
-func validateTagAvailable(registry *plugins.PluginRegistry, version semver.SemVersion, path string, cfg *config.Config) error {
+// It returns the tag settings that it read, or nil if there is no tag manager.
+// The release must use them: a module config can change after this read.
+func validateTagAvailable(registry *plugins.PluginRegistry, version semver.SemVersion, path string, cfg *config.Config) (*tagSettings, error) {
 	tm := registry.GetTagManager()
 	if tm == nil {
-		return nil
+		return nil, nil
 	}
 
-	if !tm.IsAutoCreateEnabled() {
-		return nil
-	}
-
-	restorePrefix, err := applyModuleTagPrefix(tm, path, cfg)
+	settings, err := readTagSettings(tm, path, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer restorePrefix()
+	return settings, checkTag(registry, tm, version, path, settings)
+}
+
+// checkTag checks that the tag of the version can be created.
+func checkTag(registry *plugins.PluginRegistry, tm tagmanager.TagManager, version semver.SemVersion, path string, settings *tagSettings) error {
+	restore := applyTagSettings(tm, settings)
+	defer restore()
 
 	// A release without a tag has no commit, so no check applies to it.
 	if !tm.ShouldCreateTag(version) {
@@ -141,14 +144,18 @@ func hiddenFileError(path string) error {
 	return fmt.Errorf("no tag for %q: git ignores changes to this file (assume-unchanged or skip-worktree)", path)
 }
 
-// applyModuleTagPrefix sets the tag prefix and the module path of the module
-// that owns bumpedPath. Returns a cleanup function that restores the raw values
-// (caller should defer it).
-func applyModuleTagPrefix(tm tagmanager.TagManager, bumpedPath string, cfg *config.Config) (cleanup func(), err error) {
-	noop := func() {}
+// tagSettings are the tag settings of the module of one release.
+type tagSettings struct {
+	config     tagmanager.Config // the prefix is interpolated
+	modulePath string
+}
+
+// readTagSettings reads the tag settings and the module path of the module that
+// owns bumpedPath.
+func readTagSettings(tm tagmanager.TagManager, bumpedPath string, cfg *config.Config) (*tagSettings, error) {
 	plugin, ok := tm.(*tagmanager.TagManagerPlugin)
 	if !ok {
-		return noop, nil
+		return &tagSettings{}, nil
 	}
 	moduleDir := "."
 	if bumpedPath != "" {
@@ -164,43 +171,56 @@ func applyModuleTagPrefix(tm tagmanager.TagManager, bumpedPath string, cfg *conf
 	if moduleDir == "." {
 		moduleDir = ""
 	}
-	originalPrefix := plugin.GetConfig().Prefix
-	originalPrereleases := plugin.GetConfig().TagPrereleases
-	prefix, prereleases := originalPrefix, originalPrereleases
+	settings := &tagSettings{config: *plugin.GetConfig(), modulePath: moduleDir}
 	if moduleDir != "" && cfg != nil {
 		moduleCfg, err := config.LoadConfigFromDir(moduleDir)
 		if err != nil {
-			return noop, err
+			return nil, err
 		}
-		if moduleCfg != nil {
-			mergedCfg := config.MergeConfig(cfg, moduleCfg)
-			if mergedCfg.Plugins != nil && mergedCfg.Plugins.TagManager != nil {
-				prefix = mergedCfg.Plugins.TagManager.GetPrefix()
-				// A module section without the option keeps the root value
-				if v := mergedCfg.Plugins.TagManager.TagPrereleases; v != nil {
-					prereleases = *v
-				}
-			}
+		// Without a module section, the settings of the plugin stay
+		if moduleCfg != nil && moduleCfg.Plugins != nil && moduleCfg.Plugins.TagManager != nil {
+			merged := config.MergeConfig(cfg, moduleCfg)
+			settings.config = *tagmanager.FromConfigStruct(merged.Plugins.TagManager)
 		}
 	}
-	plugin.SetPrefix(tagmanager.InterpolatePrefix(prefix, moduleDir))
-	plugin.SetModulePath(moduleDir)
-	plugin.SetTagPrereleases(prereleases)
+	settings.config.Prefix = tagmanager.InterpolatePrefix(settings.config.Prefix, moduleDir)
+	return settings, nil
+}
+
+// applyTagSettings gives the settings to the tag manager. Returns a cleanup
+// function that restores the root values (caller should defer it).
+func applyTagSettings(tm tagmanager.TagManager, settings *tagSettings) (cleanup func()) {
+	plugin, ok := tm.(*tagmanager.TagManagerPlugin)
+	if !ok {
+		return func() {}
+	}
+	original := plugin.GetConfig()
+	own := settings.config
+	plugin.SetConfig(&own)
+	plugin.SetModulePath(settings.modulePath)
 	return func() {
-		plugin.SetPrefix(originalPrefix)
-		plugin.SetTagPrereleases(originalPrereleases)
+		plugin.SetConfig(original)
 		plugin.SetModulePath("")
-	}, nil
+	}
+}
+
+// useTagSettings applies the settings of a release. A release without them is an
+// error: the root settings can give it a wrong tag.
+func useTagSettings(tm tagmanager.TagManager, r *release) (cleanup func(), err error) {
+	if r.settings == nil {
+		return nil, fmt.Errorf("no tag for %q: its tag settings were not read", r.path)
+	}
+	return applyTagSettings(tm, r.settings), nil
 }
 
 // release is one module version that a run of bump commits and tags.
 type release struct {
 	version  semver.SemVersion
 	bumpType string
-	path     string // selects the module of the tag prefix
-	file     string // staged with the commit; empty when an ignore rule matches it
-	cfg      *config.Config
-	module   string // name in messages; empty for a single module
+	path     string       // the bumped version file
+	file     string       // staged with the commit; empty when an ignore rule matches it
+	settings *tagSettings // read before the version write
+	module   string       // name in messages; empty for a single module
 }
 
 // silentOutput reports whether the commit and tag lines must not print.
@@ -211,17 +231,19 @@ func silentOutput(cmd *cli.Command) bool {
 // releaseReport controls the output of a release run.
 type releaseReport struct {
 	failed []string // modules that had an error and have no release
-	// checkOnly has the releases of those modules. They get no tag, but an old
-	// version of one of them in the commit blocks a shared tag.
+	// checkOnly has the releases of those modules. They get no tag, but their
+	// settings count for a shared tag, and an old version of one of them in the
+	// commit blocks it.
 	checkOnly []release
 	silent    bool // the output is for a program, or the user asked for quiet
 }
 
 // createTagAfterBump creates a git tag for the version if tag manager is enabled.
-// bumpedPath selects the module. It is not staged when an ignore rule matches it.
-func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, cfg *config.Config, silent bool) error {
-	r := release{version: version, bumpType: bumpType, path: bumpedPath, cfg: cfg}
-	if tm := registry.GetTagManager(); tm != nil && tm.IsAutoCreateEnabled() && bumpedPath != "" && !tm.IgnoresFile(bumpedPath) {
+// bumpedPath is the bumped version file. It is not staged when an ignore rule
+// matches it.
+func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType, bumpedPath string, settings *tagSettings, silent bool) error {
+	r := release{version: version, bumpType: bumpType, path: bumpedPath, settings: settings}
+	if tm := registry.GetTagManager(); tm != nil && bumpedPath != "" && !tm.IgnoresFile(bumpedPath) {
 		r.file = bumpedPath
 	}
 	return commitAndTagReleases(registry, []release{r}, releaseReport{silent: silent})
@@ -230,21 +252,24 @@ func createTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVers
 // commitAndTagAfterBump commits bump-modified files and creates a git tag.
 // When auto-create is enabled, it stages and commits the bumpedPath and any other
 // modified files before creating the tag so the tag points to the correct release commit.
-func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, bumpedPath string, cfg *config.Config, silent bool) error {
-	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, file: bumpedPath, cfg: cfg}}, releaseReport{silent: silent})
+func commitAndTagAfterBump(registry *plugins.PluginRegistry, version semver.SemVersion, bumpType string, bumpedPath string, settings *tagSettings, silent bool) error {
+	return commitAndTagReleases(registry, []release{{version: version, bumpType: bumpType, path: bumpedPath, file: bumpedPath, settings: settings}}, releaseReport{silent: silent})
 }
 
 // commitAndTagReleases makes one commit for all releases, then creates their tags.
 // The commit takes all modified files, so it cannot run once for each module.
-// A tag error does not stop the other tags.
+// A tag error does not stop the other tags. Each release has the settings that
+// were read before the version write; no module config is read here.
 func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, report releaseReport) error {
 	tm := registry.GetTagManager()
-	if tm == nil || !tm.IsAutoCreateEnabled() {
+	if tm == nil {
 		return nil
 	}
 
-	sel := selectReleases(tm, releases)
-	sel.refused = append(sel.refused, tagsToCheck(tm, report.checkOnly)...)
+	sel := planReleases(tm, releases, report.checkOnly)
+	if sel.stop {
+		return errors.Join(sel.errs...)
+	}
 	errs, tagged, data := sel.errs, sel.tagged, sel.data
 	if len(tagged) == 0 {
 		if len(errs) == 0 && sel.prerelease && !report.silent {
@@ -255,7 +280,7 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 
 	stageUntagged(tm, &sel, report.checkOnly)
 	errs = sel.errs
-	committed, err := tm.CommitChanges(data, sel.exclude)
+	committed, err := commitReleases(tm, tagged, data, sel.exclude)
 	if err != nil {
 		for i := range sel.unstaged {
 			errs = append(errs, sel.unstaged[i].cannotCommit())
@@ -292,12 +317,26 @@ func commitAndTagReleases(registry *plugins.PluginRegistry, releases []release, 
 	}
 	printCommitResult(committed, readyData, failed, report.silent)
 
-	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, blocked, report.silent))...)
+	return errors.Join(append(errs, createReleaseTags(tm, ready, readyData, sel.sharing, blocked, report.silent))...)
+}
+
+// commitReleases makes the release commit. A commit of one release uses the
+// template of its module; a shared commit uses the template of the root.
+func commitReleases(tm tagmanager.TagManager, tagged []release, data []tagmanager.TemplateData, exclude []string) (bool, error) {
+	if len(tagged) == 1 {
+		restore, err := useTagSettings(tm, &tagged[0])
+		if err != nil {
+			return false, err
+		}
+		defer restore()
+	}
+	return tm.CommitChanges(data, exclude)
 }
 
 // createReleaseTags creates one tag for each distinct tag name that is not
-// blocked. data has one entry for each release.
-func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, blocked map[string]error, silent bool) error {
+// blocked. data has one entry for each release. sharing has the settings of all
+// releases of a tag name, also of those with an error.
+func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagmanager.TemplateData, sharing map[string][]*tagmanager.Config, blocked map[string]error, silent bool) error {
 	var errs []error
 	seen := map[string]bool{}
 	for i := range releases {
@@ -310,7 +349,7 @@ func createReleaseTags(tm tagmanager.TagManager, releases []release, data []tagm
 			errs = append(errs, err)
 			continue
 		}
-		errs = append(errs, createReleaseTag(tm, releases[i], silent))
+		errs = append(errs, createReleaseTag(tm, releases[i], sharing[tagName], silent))
 	}
 	return errors.Join(errs...)
 }
@@ -341,12 +380,16 @@ type releaseSelection struct {
 	dropped  []string                  // names of the releases with an error
 	refused  []refusedRelease          // releases with no tag that can block a shared one
 	exclude  []string                  // files that git add refused
-	untagged []release                 // pre-releases that get no tag, by configuration
+	untagged []release                 // releases that get no tag, by configuration
 	unstaged []unstagedRelease         // untagged releases whose file git add refused
 	skipped  []string                  // warnings for untagged files that git does not list
 	errs     []error
 
+	// sharing has, for each tag name, the settings of the releases that get it
+	sharing map[string][]*tagmanager.Config
+
 	prerelease bool // a pre-release got no tag, by configuration
+	stop       bool // the run makes no commit and no tag
 }
 
 // unstagedRelease is a release without a tag, whose file git add refused.
@@ -359,10 +402,24 @@ func (u *unstagedRelease) cannotCommit() error {
 	return fmt.Errorf("cannot commit %q: %w", u.release.file, u.err)
 }
 
+// planReleases selects the releases, and adds the tag names of checkOnly.
+func planReleases(tm tagmanager.TagManager, releases, checkOnly []release) releaseSelection {
+	sel := selectReleases(tm, releases)
+	if sel.stop {
+		return sel
+	}
+	checks, err := tagsToCheck(tm, checkOnly, sel.sharing)
+	if err != nil {
+		sel.errs = append(sel.errs, err)
+	}
+	sel.refused = append(sel.refused, checks...)
+	return sel
+}
+
 func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelection {
 	// git add marks a conflict as resolved, so this check comes first.
 	unmerged := sync.OnceValue(tm.CheckUnmerged)
-	sel := releaseSelection{}
+	sel := releaseSelection{sharing: map[string][]*tagmanager.Config{}}
 	drop := func(r *release, err error) {
 		sel.errs = append(sel.errs, err)
 		sel.dropped = append(sel.dropped, r.name())
@@ -373,18 +430,23 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 	}
 	for i := range releases {
 		r := &releases[i]
-		restorePrefix, err := applyModuleTagPrefix(tm, r.path, r.cfg)
+		restore, err := useTagSettings(tm, r)
 		if err != nil {
-			drop(r, fmt.Errorf("failed to set the tag prefix for %q: %w", r.path, err))
+			drop(r, err)
 			continue
 		}
+		autoCreate := tm.IsAutoCreateEnabled()
 		wanted := tm.ShouldCreateTag(r.version)
 		data := tm.TemplateData(r.version)
-		restorePrefix()
+		settings := tm.GetConfig()
+		restore()
+		if wanted {
+			sel.sharing[data.Tag] = append(sel.sharing[data.Tag], settings)
+		}
 
 		switch {
 		case !wanted:
-			sel.prerelease = true
+			sel.prerelease = sel.prerelease || autoCreate
 			sel.untagged = append(sel.untagged, *r)
 		case r.path != "" && tm.HidesChanges(r.path):
 			refuse(r, data.Tag, hiddenFileError(r.path))
@@ -395,7 +457,7 @@ func selectReleases(tm tagmanager.TagManager, releases []release) releaseSelecti
 			// a submodule, then stops only its own release.
 			if r.file != "" {
 				if err := unmerged(); err != nil {
-					return releaseSelection{errs: append(sel.errs, err)}
+					return releaseSelection{errs: append(sel.errs, err), stop: true}
 				}
 				if err := tm.StageFile(r.file); err != nil {
 					sel.exclude = append(sel.exclude, r.file)
@@ -483,21 +545,26 @@ func printWarning(warning string, silent bool) {
 	printer.PrintWarning(warning)
 }
 
-// tagsToCheck gives the tag names of releases that get no tag.
-func tagsToCheck(tm tagmanager.TagManager, releases []release) []refusedRelease {
+// tagsToCheck gives the tag names of releases that get no tag, and adds their
+// settings to sharing.
+func tagsToCheck(tm tagmanager.TagManager, releases []release, sharing map[string][]*tagmanager.Config) ([]refusedRelease, error) {
 	var checks []refusedRelease
+	var errs []error
 	for i := range releases {
 		r := &releases[i]
-		cleanup, err := applyModuleTagPrefix(tm, r.path, r.cfg)
+		cleanup, err := useTagSettings(tm, r)
 		if err != nil {
-			continue // no module config, so no tag name
+			errs = append(errs, err)
+			continue
 		}
 		if tm.ShouldCreateTag(r.version) {
-			checks = append(checks, refusedRelease{release: *r, tag: tm.TemplateData(r.version).Tag})
+			tag := tm.TemplateData(r.version).Tag
+			sharing[tag] = append(sharing[tag], tm.GetConfig())
+			checks = append(checks, refusedRelease{release: *r, tag: tag})
 		}
 		cleanup()
 	}
-	return checks
+	return checks, errors.Join(errs...)
 }
 
 // printCommitResult reports the commit. A warning goes to stderr when the
@@ -523,13 +590,18 @@ func printCommitResult(committed bool, data []tagmanager.TemplateData, failed []
 	printWarning(fmt.Sprintf("Modules with errors have no tag of their own: %s. The release commit can include their files", strings.Join(names, ", ")), silent)
 }
 
-// createReleaseTag creates the tag of one release, with the prefix of its module.
-func createReleaseTag(tm tagmanager.TagManager, r release, silent bool) error {
-	restorePrefix, err := applyModuleTagPrefix(tm, r.path, r.cfg)
+// createReleaseTag creates the tag of one release, with the settings of its
+// module. A shared tag gets its other settings from tagmanager.SharedConfig.
+func createReleaseTag(tm tagmanager.TagManager, r release, sharing []*tagmanager.Config, silent bool) error {
+	root := tm.GetConfig()
+	restore, err := useTagSettings(tm, &r)
 	if err != nil {
-		return fmt.Errorf("failed to set the tag prefix for %q: %w", r.path, err)
+		return err
 	}
-	defer restorePrefix()
+	defer restore()
+	if plugin, ok := tm.(*tagmanager.TagManagerPlugin); ok {
+		plugin.SetConfig(tagmanager.SharedConfig(root, plugin.GetConfig(), sharing))
+	}
 
 	tagName := tm.FormatTagName(r.version)
 	message := fmt.Sprintf("Release %s (%s bump)", r.version.String(), r.bumpType)

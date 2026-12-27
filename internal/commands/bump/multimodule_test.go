@@ -806,7 +806,7 @@ func TestRunPreBumpPhase_ReportsAFailedRestore(t *testing.T) {
 	mod := &workspace.Module{Name: "ma", Path: path, CurrentVersion: "1.2.0"}
 	cfg := &config.Config{Extensions: []config.ExtensionConfig{writePreBumpHook(t, dir, "echo 1.4.0 > '"+path+"'")}}
 	op := operations.NewBumpOperation(core.NewOSFileSystem(), semver.NewDefaultBumper(), operations.BumpAuto, "", "", false)
-	restoreKept, err := runPreBumpPhase(t.Context(), cfg, plugins.NewPluginRegistry(), op, []*workspace.Module{mod}, "auto", false, true)
+	restoreKept, _, err := runPreBumpPhase(t.Context(), cfg, plugins.NewPluginRegistry(), op, []*workspace.Module{mod}, "auto", false, true)
 	if err != nil {
 		t.Fatalf("runPreBumpPhase: got error %v", err)
 	}

@@ -16,6 +16,10 @@ plugins:
 
     # Automatic tagging during bump
     # Default is false - use `sley tag create` for manual workflow
+    # The release commit takes all modified and untracked files that git does not
+    # ignore, not only the files of the bump. With push: true, the push of the
+    # tag publishes that commit, and all earlier local commits that are not on
+    # the remote.
     auto-create: false
     push: false
 
@@ -30,6 +34,31 @@ plugins:
     # subject is "chore(release): N tags" and the body lists the tags. A custom
     # template keeps its subject. A commit-msg hook can reject a long subject.
     # Then no tag is created.
+    # A .sley.yaml of a module can set each option. A missing option comes from
+    # the root, and an empty value means "not set".
+    # "enabled" in a module has no effect.
+    # In "sley bump", a commit for one module uses the template of that module,
+    # and a commit for two or more modules uses the template of the root. A tag
+    # that two or more modules share keeps the prefix of its modules. For push,
+    # sign, annotate, signing-key and message-template, it uses the value of the
+    # modules when they all agree, and the root value when they do not. When all
+    # agree on "push: true" but not on "sign", push comes from the root.
+    # A root with "push: true" and "sign: false" still pushes such a tag
+    # unsigned, also when a module has "sign: true". These rules count the
+    # modules that get a tag in the run, not all modules in the
+    # commit. A shared tag also counts a module that fails or is refused.
+    # "sley bump" reads the root .sley.yaml when it starts, so a change that a
+    # pre-bump hook makes to it has no effect on that run. It reads the settings
+    # of each module once, after the pre-bump hooks and before it writes the
+    # version. A later change of a module
+    # .sley.yaml, also by a post-bump hook, does not change the commit and tag
+    # settings or the post-bump extensions of that run.
+    # "sley tag create --all" uses the same rule for a shared tag. It counts
+    # each selected module whose version it can read: "auto-create" and
+    # "tag-prereleases" have no effect there. --push wins. --message wins for
+    # annotated and signed tags.
+    # "sley tag create", "list" and "push" without a tag name stop when the
+    # .sley.yaml of the module is invalid. "create --all" then makes no tag.
     commit-message-template: "chore(release): {tag}"
 
     # Custom Tag Message Template (optional)
@@ -47,4 +76,4 @@ plugins:
     # GPG Signing (optional)
     # Requires git to be configured with a GPG signing key
     sign: false
-    signing-key: "" # Optional: specific GPG key ID (uses git default if empty)
+    signing-key: "" # Optional: specific GPG key ID (uses git default if empty; in a module, empty means not set)

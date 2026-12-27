@@ -1,7 +1,11 @@
 package config
 
 import (
+	"errors"
+	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -374,6 +378,52 @@ func TestMergePluginConfig(t *testing.T) {
 				if len(merged.Workspace.Modules) != 1 || merged.Workspace.Modules[0].Name != "root-mod" {
 					t.Errorf("workspace should come from root, got modules: %+v", merged.Workspace.Modules)
 				}
+			}
+		})
+	}
+}
+
+func TestLoadConfigFromDir_NoSettings(t *testing.T) {
+	for name, content := range map[string]string{
+		"empty": "", "comment only": "# nothing\n", "blank lines": "\n\n",
+		"document markers": "--- # start\n\n...\n", "start marker": "---\n",
+		"CR line breaks": "---\r---\r", "CRLF line breaks": "# c\r\n\r\n---\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".sley.yaml"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadConfigFromDir(dir)
+
+			if cfg != nil || err != nil {
+				t.Errorf("got %+v, error %v; want nil, nil", cfg, err)
+			}
+		})
+	}
+}
+
+// The decoder reads only the first document. Settings after an empty one must
+// not count as no settings.
+func TestLoadConfigFromDir_SettingsAfterEmptyDocument(t *testing.T) {
+	const content = "---\n# c\n---\nplugins:\n  tag-manager:\n    enabled: true\n"
+	for name, content := range map[string]string{
+		"LF":              content,
+		"CRLF":            strings.ReplaceAll(content, "\n", "\r\n"),
+		"CR":              strings.ReplaceAll(content, "\n", "\r"),
+		"mixed LF and CR": "---\n# c\r---\rplugins:\r  tag-manager:\r    enabled: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".sley.yaml"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := LoadConfigFromDir(dir)
+
+			if cfg != nil || !errors.Is(err, io.EOF) {
+				t.Errorf("got %+v, error %v; want the error of the decoder", cfg, err)
 			}
 		})
 	}

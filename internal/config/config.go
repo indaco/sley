@@ -2,7 +2,10 @@ package config
 
 import (
 	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -153,6 +156,24 @@ func loadConfig() (*Config, error) {
 	return loadConfigFromPath(".sley.yaml")
 }
 
+var errNoSettings = errors.New("no settings")
+
+// hasNoSettings tells if each line is blank, a comment or a document marker. The
+// decoder gives EOF for such a file, and also for some files with settings.
+func hasNoSettings(data []byte) bool {
+	// The decoder breaks a line at "\n" and also at a lone "\r".
+	isBreak := func(r rune) bool { return r == '\n' || r == '\r' }
+	for line := range bytes.FieldsFuncSeq(data, isBreak) {
+		text, _, _ := bytes.Cut(line, []byte("#"))
+		switch string(bytes.TrimSpace(text)) {
+		case "", "---", "...":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // loadConfigFromPath reads and parses a .sley.yaml file at the given path.
 // If the file does not exist, it returns (nil, nil).
 func loadConfigFromPath(filePath string) (*Config, error) {
@@ -167,6 +188,9 @@ func loadConfigFromPath(filePath string) (*Config, error) {
 	var cfg Config
 	decoder := yaml.NewDecoder(bytes.NewReader(data), yaml.Strict())
 	if err := decoder.Decode(&cfg); err != nil {
+		if errors.Is(err, io.EOF) && hasNoSettings(data) {
+			err = fmt.Errorf("%w: %w", errNoSettings, err)
+		}
 		return nil, fmt.Errorf("failed to parse config file %q: %w", filePath, err)
 	}
 
@@ -198,16 +222,23 @@ func loadConfigFromPath(filePath string) (*Config, error) {
 }
 
 // LoadConfigFromDir loads a .sley.yaml configuration from the specified directory.
-// If no config file exists in that directory, it returns (nil, nil).
+// If no config file exists in that directory, or the file has only blank lines,
+// comments and document markers, it returns (nil, nil).
 func LoadConfigFromDir(dir string) (*Config, error) {
-	return loadConfigFromPath(filepath.Join(dir, ".sley.yaml"))
+	cfg, err := loadConfigFromPath(filepath.Join(dir, ".sley.yaml"))
+	if errors.Is(err, errNoSettings) {
+		return nil, nil
+	}
+	return cfg, err
 }
 
 // MergePluginConfig is a deprecated alias for [MergeConfig].
 var MergePluginConfig = MergeConfig
 
 // MergeConfig merges a module-level config into a root config.
-// Plugin pointer fields from module override root when non-nil.
+// Plugin sections from the module override the root when non-nil.
+// TagManager is merged setting by setting: a module setting wins, a missing one
+// comes from the root, and Enabled always comes from the root.
 // CommitParser always comes from root (workspace-level setting).
 //
 // Non-plugin field semantics:
@@ -258,7 +289,7 @@ func MergeConfig(root, module *Config) *Config {
 	}
 
 	// For each pointer field: module non-nil wins, otherwise root.
-	mp.TagManager = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *TagManagerConfig { return p.TagManager })
+	mp.TagManager = mergeTagManager(rootPlugins, modulePlugins)
 	mp.VersionValidator = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *VersionValidatorConfig { return p.VersionValidator })
 	mp.DependencyCheck = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *DependencyCheckConfig { return p.DependencyCheck })
 	mp.ChangelogParser = pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *ChangelogParserConfig { return p.ChangelogParser })
@@ -282,6 +313,32 @@ func pickNonNil[T any](root, module *PluginConfig, get func(*PluginConfig) *T) *
 		return get(root)
 	}
 	return nil
+}
+
+// mergeTagManager merges the two tag-manager sections setting by setting.
+// An empty or nil module value means "not set".
+func mergeTagManager(rootPlugins, modulePlugins *PluginConfig) *TagManagerConfig {
+	if rootPlugins == nil || rootPlugins.TagManager == nil || modulePlugins == nil || modulePlugins.TagManager == nil {
+		return pickNonNil(rootPlugins, modulePlugins, func(p *PluginConfig) *TagManagerConfig { return p.TagManager })
+	}
+	root, module := rootPlugins.TagManager, modulePlugins.TagManager
+	// A blank template is not set
+	commitTemplate := module.CommitMessageTemplate
+	if strings.TrimSpace(commitTemplate) == "" {
+		commitTemplate = root.CommitMessageTemplate
+	}
+	return &TagManagerConfig{
+		Enabled:               root.Enabled,
+		AutoCreate:            cmp.Or(module.AutoCreate, root.AutoCreate),
+		Prefix:                cmp.Or(module.Prefix, root.Prefix),
+		Annotate:              cmp.Or(module.Annotate, root.Annotate),
+		Push:                  cmp.Or(module.Push, root.Push),
+		TagPrereleases:        cmp.Or(module.TagPrereleases, root.TagPrereleases),
+		Sign:                  cmp.Or(module.Sign, root.Sign),
+		SigningKey:            cmp.Or(module.SigningKey, root.SigningKey),
+		MessageTemplate:       cmp.Or(module.MessageTemplate, root.MessageTemplate),
+		CommitMessageTemplate: commitTemplate,
+	}
 }
 
 // NormalizeVersionPath ensures the path is a file, not just a directory.

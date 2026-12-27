@@ -37,11 +37,16 @@ func writeModuleConfigs(t *testing.T, configs map[string]string) {
 	}
 }
 
+// rootTagConfig is the root config that the registered plugin comes from.
+func rootTagConfig(tm *config.TagManagerConfig) *config.Config {
+	return &config.Config{Plugins: &config.PluginConfig{TagManager: tm}}
+}
+
 const ownPrefixConfig = "plugins:\n  tag-manager:\n    enabled: true\n    prefix: \"cobra-\"\n"
 
-func TestApplyModuleTagPrefix_ResolvesModule(t *testing.T) {
+func TestModuleTagSettings_ResolvesModule(t *testing.T) {
 	const template = "{module_path}/v"
-	cfg := &config.Config{}
+	cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, Prefix: template, CommitMessageTemplate: "[{module_path}]"})
 
 	tests := []struct {
 		name       string
@@ -100,7 +105,11 @@ func TestApplyModuleTagPrefix_ResolvesModule(t *testing.T) {
 				path = filepath.Join(cwd, path)
 			}
 
-			cleanup, err := applyModuleTagPrefix(plugin, path, tt.cfg)
+			settings, err := readTagSettings(plugin, path, tt.cfg)
+			cleanup := func() {}
+			if err == nil {
+				cleanup = applyTagSettings(plugin, settings)
+			}
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("got error %v, want error %v", err, tt.wantErr)
 			}
@@ -122,14 +131,14 @@ func TestApplyModuleTagPrefix_ResolvesModule(t *testing.T) {
 	}
 }
 
-func TestApplyModuleTagPrefix_ForeignTagManager(t *testing.T) {
+func TestModuleTagSettings_ForeignTagManager(t *testing.T) {
 	writeModuleConfigs(t, map[string]string{"cobra": ownPrefixConfig})
 
-	cleanup, err := applyModuleTagPrefix(foreignTagManager{}, "cobra/.version", &config.Config{})
-	if err != nil {
-		t.Fatalf("got error %v, want nil", err)
+	settings, err := readTagSettings(foreignTagManager{}, "cobra/.version", &config.Config{})
+	if err != nil || settings == nil {
+		t.Fatalf("got settings %v, error %v; want settings", settings, err)
 	}
-	cleanup()
+	applyTagSettings(foreignTagManager{}, settings)()
 }
 
 func TestValidateTagAvailable_ModuleTag(t *testing.T) {
@@ -161,7 +170,8 @@ func TestValidateTagAvailable_ModuleTag(t *testing.T) {
 				t.Fatalf("failed to register tag manager: %v", err)
 			}
 
-			err := validateTagAvailable(registry, semver.SemVersion{Major: 1}, "cobra/.version", &config.Config{})
+			cfg := rootTagConfig(&config.TagManagerConfig{Enabled: true, AutoCreate: new(true), Prefix: "{module_path}/v"})
+			_, err := validateTagAvailable(registry, semver.SemVersion{Major: 1}, "cobra/.version", cfg)
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Errorf("got error %v, want nil", err)

@@ -79,7 +79,7 @@ func TestRegisterConfiguredPlugins_WithTagManager(t *testing.T) {
 				AutoCreate: &autoCreate,
 				Prefix:     "v",
 				Annotate:   &annotate,
-				Push:       false,
+				Push:       new(false),
 			},
 		},
 	}
