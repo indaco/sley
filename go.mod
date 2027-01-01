@@ -12,7 +12,7 @@ require (
 	github.com/indaco/herald-help v0.1.0
 	github.com/indaco/herald-help/urfave v0.1.0
 	github.com/pelletier/go-toml/v2 v2.4.3
-	github.com/tidwall/sjson v1.2.12
+	github.com/tidwall/sjson v1.2.13
 	github.com/urfave/cli/v3 v3.16.0
 	golang.org/x/term v0.49.0
 )
